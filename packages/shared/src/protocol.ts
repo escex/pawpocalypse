@@ -1,4 +1,4 @@
-import type { CarveOp, ShotOutcome, ThemeId } from './types';
+import type { CarveOp, CollapseRun, OutcomeWeaponId, ShotOutcome, ThemeId, WeaponId } from './types';
 
 export const ROOM_NAME = 'pawpocalypse';
 
@@ -19,10 +19,12 @@ export const MSG = {
   TOAST: 'toast',
   SHOT: 'shot',
   TERRAIN_SYNC: 'terrainSync',
+  TERRAIN_UPDATE: 'terrainUpdate',
   TURN_START: 'turnStart',
   MATCH_START: 'matchStart',
   GAME_OVER: 'gameOver',
   CAT_EVENT: 'catEvent',
+  ROUND_ADVANCE: 'roundAdvance',
 } as const;
 
 export type ClientMessageName =
@@ -42,10 +44,12 @@ export type ServerMessageName =
   | typeof MSG.TOAST
   | typeof MSG.SHOT
   | typeof MSG.TERRAIN_SYNC
+  | typeof MSG.TERRAIN_UPDATE
   | typeof MSG.TURN_START
   | typeof MSG.MATCH_START
   | typeof MSG.GAME_OVER
-  | typeof MSG.CAT_EVENT;
+  | typeof MSG.CAT_EVENT
+  | typeof MSG.ROUND_ADVANCE;
 
 export interface JoinOptions {
   name: string;
@@ -69,6 +73,7 @@ export interface AimPayload {
   weapon?: string;
   targetX?: number;
   targetY?: number;
+  fuse?: number;
 }
 
 export interface MovePayload {
@@ -81,6 +86,7 @@ export interface FirePayload {
   power?: number;
   targetX?: number;
   targetY?: number;
+  fuse?: number;
 }
 
 export interface SelectCatPayload {
@@ -96,7 +102,7 @@ export interface ShotMessage {
   outcome: ShotOutcome;
   shooterId: string;
   catIndex: number;
-  weaponId: string;
+  weaponId: OutcomeWeaponId | string;
   /** Server simulation delay in ms until the authoritative result is applied. */
   resolveInMs: number;
 }
@@ -105,6 +111,12 @@ export interface TerrainSyncMessage {
   seed: number;
   theme: ThemeId;
   carves: CarveOp[];
+  collapses?: CollapseRun[];
+}
+
+export interface TerrainUpdateMessage {
+  carves: CarveOp[];
+  collapses: CollapseRun[];
 }
 
 export interface TurnStartMessage {
@@ -120,6 +132,7 @@ export interface MatchStartMessage {
   theme: ThemeId;
   turn: number;
   activePlayerId: string;
+  progressionRound?: number;
 }
 
 export interface GameOverMessage {
@@ -127,8 +140,14 @@ export interface GameOverMessage {
   winnerName: string;
 }
 
+export interface RoundAdvanceMessage {
+  round: number;
+  unlocked: WeaponId[];
+  nextRound: number | null;
+}
+
 export interface CatEventMessage {
-  kind: 'fall' | 'water';
+  kind: 'fall' | 'water' | 'cloud' | 'fire';
   catRef: string;
   amount: number;
   x: number;
@@ -140,8 +159,10 @@ export interface ServerMessages {
   toast: ToastMessage;
   shot: ShotMessage;
   terrainSync: TerrainSyncMessage;
+  terrainUpdate: TerrainUpdateMessage;
   turnStart: TurnStartMessage;
   matchStart: MatchStartMessage;
   gameOver: GameOverMessage;
   catEvent: CatEventMessage;
+  roundAdvance: RoundAdvanceMessage;
 }

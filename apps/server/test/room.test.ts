@@ -8,6 +8,12 @@ import {
   type TerrainSyncMessage,
   type ToastMessage,
   type TurnStartMessage,
+  type RoundAdvanceMessage,
+  weaponIndex,
+  computeSpawns,
+  generateMap,
+  getMuzzle,
+  resolveGrapple,
 } from '@pawpocalypse/shared';
 import { createPawServer } from '../src/server';
 
@@ -183,8 +189,9 @@ describe('lobby and room lifecycle', () => {
     expect(playerById(host, guest.sessionId).cats[2].skin).toBe('void');
 
     // host theme choice
-    host.send(MSG.LOBBY_UPDATE, { themeChoice: 'desert' });
-    await waitFor(() => host.state.themeChoice === 'desert', 2000, 'theme choice');
+    host.send(MSG.LOBBY_UPDATE, { themeChoice: 'volcano' });
+    await waitFor(() => host.state.themeChoice === 'volcano', 2000, 'theme choice');
+    await waitFor(() => host.state.previewTheme === 'volcano' && host.state.previewSeed > 0, 2000, 'map preview');
 
     // ready up and start
     host.send(MSG.LOBBY_UPDATE, { ready: true });
@@ -192,7 +199,9 @@ describe('lobby and room lifecycle', () => {
     await waitFor(() => host.state.players.get(host.sessionId).ready && host.state.players.get(guest.sessionId).ready, 2000, 'ready');
     host.send(MSG.LOBBY_START);
     await waitFor(() => host.state.phase === 'playing', 3000, 'playing');
-    expect(host.state.theme).toBe('desert');
+    expect(host.state.theme).toBe('volcano');
+    expect(host.state.progressionRound).toBe(1);
+    expect(host.state.props.length).toBeGreaterThan(0);
     expect(host.state.turn).toBe(1);
     expect(host.state.seed).toBeGreaterThan(0);
     expect(host.state.wind).toBeGreaterThanOrEqual(-10);
@@ -278,29 +287,34 @@ describe('authoritative online match', () => {
     other.send(MSG.MOVE, { left: false });
     expect(playerById(roomA, other.sessionId).cats[0].x).toBe(otherStartX);
 
-    // Select Catnip Strike and aim at the other team's first cat
+    // V2: locked weapons cannot be selected in round 1 (server validates unlock rounds)
+    const lockedToastP = nextMessage<ToastMessage>(active, MSG.TOAST);
     active.send(MSG.AIM, { weapon: 'catnip', targetX: 640, targetY: 320, angle: 30, power: 65 });
-    await waitFor(() => playerById(roomA, activeId).selectedWeapon === 'catnip', 2000, 'weapon selected');
+    const lockedToast = await lockedToastP;
+    expect(lockedToast.kind).toBe('error');
+    expect(lockedToast.message.toLowerCase()).toContain('locked');
+    expect(lockedToast.message).toContain('4');
+    expect(playerById(roomA, activeId).selectedWeapon).toBe('zooka');
+    // aim fields still sync for valid weapons
+    active.send(MSG.AIM, { angle: 30, power: 65, targetX: 640 });
+    await waitFor(() => Math.abs(playerById(roomA, activeId).aimAngle - 30) < 0.2 && playerById(roomA, activeId).power === 65, 2000, 'aim synced');
     expect(playerById(roomA, activeId).targetX).toBe(640);
-    expect(playerById(roomA, activeId).power).toBe(65);
 
-    // Fire and verify both clients receive the identical authoritative shot
+    // Fire the starter Purr-Zooka and verify both clients receive the identical authoritative shot
     const shotA = nextMessage<ShotMessage>(roomA, MSG.SHOT);
     const shotB = nextMessage<ShotMessage>(roomB, MSG.SHOT);
-    active.send(MSG.FIRE, {});
+    active.send(MSG.FIRE, { angle: -15, power: 45 });
     const [msgA, msgB] = await Promise.all([shotA, shotB]);
     expect(msgA.shooterId).toBe(activeId);
-    expect(msgA.weaponId).toBe('catnip');
-    expect(msgA.outcome.projectiles.filter((p) => p.kind === 'strike').length).toBe(5);
-    expect(msgA.outcome.explosions.length).toBe(5);
+    expect(msgA.weaponId).toBe('zooka');
+    expect(msgA.outcome.projectiles.length).toBeGreaterThanOrEqual(1);
     expect(msgB.outcome.durationMs).toBe(msgA.outcome.durationMs);
     expect(JSON.stringify(msgB.outcome.explosions)).toBe(JSON.stringify(msgA.outcome.explosions));
+    let carvesTotal = msgA.outcome.carves.length;
+    expect(carvesTotal).toBeGreaterThanOrEqual(1);
 
     // Turn resets movement input and is now resolving
     await waitFor(() => roomA.state.phase === 'resolving', 1000, 'resolving');
-    const ammoAfterShot = playerById(roomA, activeId).ammo[4];
-    expect(ammoAfterShot).toBe(0);
-    expect(playerById(roomA, activeId).selectedWeapon).toBe('zooka');
 
     // Repeated fire during resolution is rejected
     const inFlightToast = nextMessage<ToastMessage>(active, MSG.TOAST);
@@ -313,20 +327,91 @@ describe('authoritative online match', () => {
     expect(roomA.state.activePlayerId).toBe(other.sessionId);
     expect(roomB.state.activePlayerId).toBe(other.sessionId);
     expect(roomA.state.moveFuel).toBe(100);
-    expect(playerById(roomA, activeId).ammo[4]).toBe(0);
+    expect(roomA.state.progressionRound).toBe(1);
 
-    // The new active player skips their turn -> returns to the first player
+    // --- V2 progressive unlocks: both teams completing a turn advances the round for everyone ---
+    const roundP = nextMessage<RoundAdvanceMessage>(roomA, MSG.ROUND_ADVANCE, 3000);
+    const roundPB = nextMessage<RoundAdvanceMessage>(roomB, MSG.ROUND_ADVANCE, 3000);
     other.send(MSG.SKIP);
-    await waitFor(() => roomA.state.turn === 3 && roomA.state.phase === 'playing', 3000, 'turn 3');
+    const [roundMsgA, roundMsgB] = await Promise.all([roundP, roundPB]);
+    expect(roundMsgA.round).toBe(2);
+    expect(roundMsgB.round).toBe(2);
+    expect([...roundMsgA.unlocked].sort()).toEqual(['merang', 'mine', 'tunatin']);
+    expect(roundMsgA.nextRound).toBe(3);
+    await waitFor(() => roomA.state.turn === 3 && roomA.state.progressionRound === 2 && roomA.state.phase === 'playing', 3000, 'round 2');
     expect(roomA.state.activePlayerId).toBe(activeId);
+    expect(roomB.state.progressionRound).toBe(2);
 
-    // Reconnect flow: drop the other client unconsented, then resume with the token
-    const otherClient = other === roomA ? clientA : clientB;
-    const remaining: any = other === roomA ? roomB : roomA;
-    const token: string = other.reconnectionToken;
-    const otherSession = other.sessionId;
-    other.reconnection.enabled = false;
-    await other.leave(false);
+    // Round 2 unlocks tactical weapons for everyone; fuse input is clamped by the server
+    active.send(MSG.AIM, { weapon: 'tunatin', fuse: 99 });
+    await waitFor(() => playerById(roomA, activeId).selectedWeapon === 'tunatin', 2000, 'tunatin unlocked round 2');
+    expect(playerById(roomA, activeId).fuse).toBe(4);
+    active.send(MSG.AIM, { fuse: 1.2 });
+    await waitFor(() => playerById(roomA, activeId).fuse === 1, 2000, 'fuse clamped/stepped');
+    active.send(MSG.AIM, { weapon: 'zooka' });
+    await waitFor(() => playerById(roomA, activeId).selectedWeapon === 'zooka', 2000, 'back to zooka');
+
+    // Advance rounds by skipping turns until round 4 (unlocks Catnip Strike, Whisker Barrage, Napalm Tuna)
+    const skipOnce = async (): Promise<void> => {
+      const st = roomA.state;
+      const curTurn = st.turn as number;
+      const curActiveId = st.activePlayerId as string;
+      const curRoom: any = curActiveId === idA ? roomA : roomB;
+      curRoom.send(MSG.SKIP);
+      await waitFor(() => roomA.state.phase === 'playing' && (roomA.state.turn as number) === curTurn + 1, 3000, `skip turn ${curTurn}`);
+    };
+    while (roomA.state.progressionRound < 4) {
+      await skipOnce();
+    }
+    await waitFor(() => roomA.state.progressionRound === 4 && roomB.state.progressionRound === 4, 2000, 'round 4 on both clients');
+    expect(roomA.state.phase).toBe('playing');
+
+    // Current active player selects the newly unlocked Catnip Strike and fires
+    const activeId2: string = roomA.state.activePlayerId;
+    const active2: any = activeId2 === idA ? roomA : roomB;
+    const other2: any = activeId2 === idA ? roomB : roomA;
+    active2.send(MSG.AIM, { weapon: 'catnip', targetX: 640, targetY: 320, angle: 30, power: 65 });
+    await waitFor(() => playerById(roomA, activeId2).selectedWeapon === 'catnip', 2000, 'catnip unlocked at round 4');
+    expect(playerById(roomA, activeId2).targetX).toBe(640);
+    expect(playerById(roomA, activeId2).power).toBe(65);
+    const catnipIdx = weaponIndex('catnip');
+
+    const shotA2 = nextMessage<ShotMessage>(active2, MSG.SHOT);
+    const shotB2 = nextMessage<ShotMessage>(other2, MSG.SHOT);
+    active2.send(MSG.FIRE, {});
+    const [msgC, msgD] = await Promise.all([shotA2, shotB2]);
+    expect(msgC.shooterId).toBe(activeId2);
+    expect(msgC.weaponId).toBe('catnip');
+    expect(msgC.outcome.projectiles.filter((p) => p.kind === 'strike').length).toBe(5);
+    expect(msgC.outcome.explosions.filter((e) => e.weaponId === 'catnip').length).toBe(5);
+    expect(msgC.outcome.explosions.length).toBeGreaterThanOrEqual(5);
+    expect(msgD.outcome.durationMs).toBe(msgC.outcome.durationMs);
+    expect(JSON.stringify(msgD.outcome.explosions)).toBe(JSON.stringify(msgC.outcome.explosions));
+    carvesTotal += msgC.outcome.carves.length;
+
+    await waitFor(() => roomA.state.phase === 'resolving', 1000, 'resolving catnip');
+    expect(playerById(roomA, activeId2).ammo[catnipIdx]).toBe(0);
+    expect(playerById(roomA, activeId2).selectedWeapon).toBe('zooka');
+
+    const inFlightToast2 = nextMessage<ToastMessage>(active2, MSG.TOAST);
+    active2.send(MSG.FIRE, {});
+    const inFlight2 = await inFlightToast2;
+    expect(inFlight2.message.toLowerCase()).toContain('already in flight');
+
+    await waitFor(() => roomA.state.phase === 'playing', 6000, 'turn after catnip');
+    expect(playerById(roomA, activeId2).ammo[catnipIdx]).toBe(0);
+    expect(roomA.state.progressionRound).toBe(4);
+
+    // --- Reconnect flow: drop the non-active client unconsented, then resume with the token ---
+    const nowActiveId: string = roomA.state.activePlayerId;
+    const activeNow: any = nowActiveId === idA ? roomA : roomB;
+    const otherNow: any = nowActiveId === idA ? roomB : roomA;
+    const otherClient = otherNow === roomA ? clientA : clientB;
+    const remaining: any = otherNow === roomA ? roomB : roomA;
+    const token: string = otherNow.reconnectionToken;
+    const otherSession = otherNow.sessionId;
+    otherNow.reconnection.enabled = false;
+    await otherNow.leave(false);
     await waitFor(() => remaining.state.players.get(otherSession)?.connected === false, 3000, 'disconnected flag');
     const resumed: any = await otherClient.reconnect(token);
     const syncMsg = nextMessage<TerrainSyncMessage>(resumed, MSG.TERRAIN_SYNC, 3000);
@@ -335,26 +420,125 @@ describe('authoritative online match', () => {
     expect(sync.seed).toBe(remaining.state.seed);
     expect(sync.theme).toBe(remaining.state.theme);
     expect(Array.isArray(sync.carves)).toBe(true);
-    expect(sync.carves.length).toBe(msgA.outcome.carves.length);
+    expect(sync.carves.length).toBe(carvesTotal);
+    expect(Array.isArray(sync.collapses)).toBe(true);
     await waitFor(() => remaining.state.players.get(otherSession)?.connected === true, 2000, 'reconnected flag');
     expect(resumed.state.phase).toBe(remaining.state.phase);
     expect(resumed.state.turn).toBe(remaining.state.turn);
+    expect(resumed.state.progressionRound).toBe(remaining.state.progressionRound);
     expect(resumed.state.winnerId).toBe(remaining.state.winnerId);
-    expect(resumed.state.players.get(activeId).cats[0].x).toBe(remaining.state.players.get(activeId).cats[0].x);
+    expect(resumed.state.props.length).toBe(remaining.state.props.length);
+    expect(resumed.state.props.length).toBeGreaterThan(0);
+    expect(resumed.state.hazards.length).toBe(remaining.state.hazards.length);
+    expect(resumed.state.players.get(activeId2).ammo[catnipIdx]).toBe(0);
+    expect(resumed.state.players.get(activeId2).cats[0].x).toBe(remaining.state.players.get(activeId2).cats[0].x);
 
     // After reconnect, the active player can still act (fire a zooka)
     const shotRemaining = nextMessage<ShotMessage>(remaining, MSG.SHOT);
     const shotResumed = nextMessage<ShotMessage>(resumed, MSG.SHOT);
-    active.send(MSG.FIRE, { angle: 50, power: 55 });
+    activeNow.send(MSG.FIRE, { angle: 50, power: 55 });
     const [m2a, m2b] = await Promise.all([shotRemaining, shotResumed]);
     expect(m2a.weaponId).toBe('zooka');
     expect(m2a.outcome.projectiles.length).toBeGreaterThanOrEqual(1);
     expect(m2a.outcome.durationMs).toBeGreaterThan(0);
     expect(m2b.weaponId).toBe('zooka');
-    await waitFor(() => remaining.state.turn === 4 || remaining.state.phase === 'gameover', 7000, 'turn 4 or gameover');
+    const finalTurn = roomA.state.turn as number;
+    await waitFor(() => roomA.state.turn > finalTurn || roomA.state.phase === 'gameover', 7000, 'next turn or gameover');
+    // Let the room settle before closing
+    await wait(200);
 
     await roomA.leave();
     await resumed.leave();
+  });
+
+  it('validates Yarn Grapple on the server: pulls the cat, keeps the turn, and stays synced', async () => {
+    const clientA = newClient();
+    const clientB = newClient();
+    const host: any = await clientA.create(ROOM_NAME, defaultJoin('GrappleHost', { teamName: 'Hook Cats' }));
+    const guest: any = await clientB.joinById(host.roomId, defaultJoin('GrappleGuest'));
+    await waitFor(() => host.state.players.size === 2, 3000, 'players');
+    host.send(MSG.LOBBY_UPDATE, { themeChoice: 'garden' });
+    await waitFor(() => host.state.previewTheme === 'garden' && host.state.previewSeed > 0, 3000, 'garden preview');
+    await readyAndStart([host, guest]);
+
+    // Skip until round 3 unlocks advanced weapons (including Yarn Grapple)
+    while ((host.state.progressionRound as number) < 3) {
+      const st = host.state;
+      const curTurn = st.turn as number;
+      const curActive = st.activePlayerId as string;
+      const curRoom: any = curActive === host.sessionId ? host : guest;
+      curRoom.send(MSG.SKIP);
+      await waitFor(() => host.state.phase === 'playing' && (host.state.turn as number) === curTurn + 1, 3000, `skip ${curTurn}`);
+    }
+    await waitFor(() => host.state.progressionRound === 3 && host.state.activePlayerId, 2000, 'round 3 unlocked');
+    const activeId: string = host.state.activePlayerId;
+    const activeRoom: any = activeId === host.sessionId ? host : guest;
+    const otherRoom: any = activeRoom === host ? guest : host;
+    const otherId: string = activeId === host.sessionId ? guest.sessionId : host.sessionId;
+
+    // Grapple is locked before round 3 (already unlocked now) — verify server accepts the unlocked weapon
+    const ammoBefore = playerById(host, activeId).ammo[weaponIndex('grapple')] as number;
+    const catIdx = host.state.activeCatIndex as number;
+    const catBefore = playerById(host, activeId).cats[catIdx];
+    const beforeX = catBefore.x as number;
+    const beforeY = catBefore.y as number;
+
+    // Pick a deterministic direction whose grapple hits terrain 90-350px away using the shared engine
+    const map = generateMap(host.state.seed, host.state.theme);
+    const spawns = computeSpawns(map.terrain, 2, host.state.seed);
+    const teamIdx = activeId === host.sessionId ? 0 : 1;
+    expect(spawns[teamIdx][catIdx]).toBeTruthy();
+    let chosenAngle: number | null = null;
+    for (let a = -175; a <= 180; a += 5) {
+      const muzzle = getMuzzle(beforeX, beforeY, a);
+      const res = resolveGrapple(map.terrain, muzzle.x, muzzle.y, a);
+      if (res.hit && res.dist >= 90 && res.dist <= 350) {
+        chosenAngle = a;
+        break;
+      }
+    }
+    expect(chosenAngle).not.toBeNull();
+
+    activeRoom.send(MSG.AIM, { weapon: 'grapple', angle: chosenAngle });
+    await waitFor(() => playerById(host, activeId).selectedWeapon === 'grapple', 2000, 'grapple selected');
+    expect(playerById(host, activeId).ammo[weaponIndex('grapple')]).toBe(ammoBefore);
+
+    const turnBefore = host.state.turn as number;
+    activeRoom.send(MSG.FIRE, {});
+    await waitFor(() => host.state.grappleCatRef !== '', 1500, 'grapple attached');
+    expect(host.state.grappleCatRef).toBe(`${activeId}#${catIdx}`);
+    expect(host.state.phase).toBe('playing');
+    await waitFor(() => host.state.grappleCatRef === '', 3500, 'grapple finished');
+    await wait(120);
+
+    // Turn ownership did not change; grapple consumed one ammo and moved the cat authoritatively
+    expect(host.state.turn).toBe(turnBefore);
+    expect(host.state.activePlayerId).toBe(activeId);
+    expect(host.state.phase).toBe('playing');
+    expect(playerById(host, activeId).ammo[weaponIndex('grapple')]).toBe(ammoBefore - 1);
+    const catAfter = playerById(host, activeId).cats[catIdx];
+    const moved = Math.hypot((catAfter.x as number) - beforeX, (catAfter.y as number) - beforeY);
+    expect(moved).toBeGreaterThan(5);
+    // Both clients agree on the authoritative cat position
+    await waitFor(() => Math.abs((playerById(guest, activeId).cats[catIdx].x as number) - (catAfter.x as number)) < 0.5, 2000, 'guest position sync');
+    expect(playerById(guest, activeId).cats[catIdx].y).toBeCloseTo(catAfter.y as number, 1);
+    // The opponent still cannot act
+    otherRoom.send(MSG.SKIP);
+    expect(host.state.activePlayerId).toBe(activeId);
+    void otherId;
+
+    // The same player can still fire a normal weapon afterwards (grapple did not end the turn)
+    activeRoom.send(MSG.AIM, { weapon: 'zooka', angle: -15, power: 45 });
+    await waitFor(() => playerById(host, activeId).selectedWeapon === 'zooka', 2000, 'zooka selected');
+    const shotP = nextMessage<ShotMessage>(host, MSG.SHOT, 4000);
+    activeRoom.send(MSG.FIRE, { angle: -15, power: 45 });
+    const shot = await shotP;
+    expect(shot.weaponId).toBe('zooka');
+    expect(shot.outcome.projectiles.length).toBeGreaterThanOrEqual(1);
+    await waitFor(() => (host.state.turn as number) > turnBefore || host.state.phase === 'gameover', 7000, 'turn advances after shot');
+
+    await host.leave();
+    await guest.leave();
   });
 
   it('auto-advances the turn when the timer runs out', async () => {
@@ -433,7 +617,8 @@ describe('authoritative online match', () => {
       const p = playerList(remaining)[0];
       expect(p.ready).toBe(false);
       expect(p.cats.every((c: any) => c.alive && c.hp === 100)).toBe(true);
-      expect(p.ammo[4]).toBe(1);
+      expect(p.ammo[weaponIndex('catnip')]).toBe(1);
+      expect(p.ammo[weaponIndex('cannon')]).toBe(1);
       // a new player can now join the lobby again
       const newcomer = await client.joinById(host.roomId, defaultJoin('Newcomer'));
       await waitFor(() => remaining.state.players.size === 2, 2000, 'newcomer joined');

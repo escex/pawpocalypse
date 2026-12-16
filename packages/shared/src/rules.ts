@@ -1,6 +1,9 @@
 import { CAT_MAX_HP, POWER_MAX, POWER_MIN, TEAM_COLORS, WORLD_HEIGHT, WORLD_WIDTH } from './constants';
 import { CAT_SKIN_IDS, defaultLoadout, isCatSkinId } from './cats';
 import { clamp } from './rng';
+import { isThemeId } from './themes';
+import { getWeapon, isWeaponId, clampFuseFor } from './weapons';
+import type { WeaponId } from './types';
 
 export interface AliveCatLike {
   alive: boolean;
@@ -46,8 +49,20 @@ export function sanitizeColorIndex(input: unknown, fallback = 0): number {
 }
 
 export function sanitizeThemeChoice(input: unknown): string {
-  if (input === 'grassland' || input === 'desert' || input === 'snow' || input === 'random') return input;
+  if (input === 'random') return 'random';
+  if (isThemeId(input)) return input;
+  // Legacy V1 theme names map onto V2 environments.
+  if (input === 'grassland') return 'garden';
+  if (input === 'desert') return 'junkyard';
+  if (input === 'snow') return 'arctic';
   return 'random';
+}
+
+export function sanitizeFuse(input: unknown, fallback: number, weaponId?: string): number {
+  const fallbackWeapon: WeaponId = weaponId && isWeaponId(weaponId) ? weaponId : 'tunatin';
+  const def = getWeapon(fallbackWeapon);
+  const raw = typeof input === 'number' && Number.isFinite(input) ? input : fallback;
+  return clampFuseFor(def, raw);
 }
 
 export function sanitizeAngle(input: unknown, fallback: number): number {

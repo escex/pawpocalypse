@@ -14,6 +14,10 @@ import {
   sanitizePower,
   sanitizeSkins,
   sanitizeThemeChoice,
+  sanitizeFuse,
+  HazardState,
+  PropState,
+  WEAPONS,
 } from '../src/index';
 
 function makePlayer(id: string, aliveFlags: boolean[], isHost = false) {
@@ -36,8 +40,17 @@ describe('rules', () => {
     expect(sanitizeColorIndex(99)).toBe(3);
     expect(sanitizeColorIndex(-4)).toBe(0);
     expect(sanitizeColorIndex('x', 2)).toBe(2);
-    expect(sanitizeThemeChoice('desert')).toBe('desert');
+    expect(sanitizeThemeChoice('volcano')).toBe('volcano');
+    expect(sanitizeThemeChoice('kitchen')).toBe('kitchen');
+    expect(sanitizeThemeChoice('desert')).toBe('junkyard');
+    expect(sanitizeThemeChoice('grassland')).toBe('garden');
+    expect(sanitizeThemeChoice('snow')).toBe('arctic');
     expect(sanitizeThemeChoice('lava')).toBe('random');
+    expect(sanitizeFuse(2.3, 2, 'tunatin')).toBe(2.5);
+    expect(sanitizeFuse(99, 2, 'tunatin')).toBe(4);
+    expect(sanitizeFuse(-1, 2, 'tunatin')).toBe(1);
+    expect(sanitizeFuse('bad', 2, 'tunatin')).toBe(2);
+    expect(sanitizeFuse(3, 2, 'zooka')).toBe(WEAPONS.zooka.fuse);
     expect(sanitizeAngle(270, 0)).toBe(-90);
     expect(sanitizeAngle(999, 0)).toBe(-81);
     expect(sanitizePower(500, 50)).toBe(100);
@@ -101,15 +114,27 @@ describe('room schema', () => {
     const state = new RoomState();
     expect(state.phase).toBe('lobby');
     expect(state.players.size).toBe(0);
+    expect(state.progressionRound).toBe(1);
+    expect(state.props.length).toBe(0);
+    expect(state.hazards.length).toBe(0);
+    expect(state.grappleCatRef).toBe('');
     const p = new PlayerState({ id: 'abc', name: 'Tester' });
     expect(p.ready).toBe(false);
     expect(p.ammo.length).toBe(0);
     expect(p.cats.length).toBe(0);
+    expect(p.fuse).toBe(2);
     const cat = new CatState({ index: 0, name: 'Rusty', skin: 'orange' });
     p.cats.push(cat);
-    p.ammo.push(-1, -1, 2, 3, 1);
+    p.ammo.push(-1, -1, 3, -1, 2);
     state.players.set('abc', p);
+    const prop = new PropState({ id: 5, kind: 'barrel', x: 100, y: 200, hp: 26 });
+    state.props.push(prop);
+    const hazard = new HazardState({ id: 9, kind: 'cloud', x: 300, y: 250, radius: 68, ownerId: 'abc', colorIndex: 1, turnsLeft: 2, damage: 8 });
+    state.hazards.push(hazard);
     expect(state.players.get('abc')?.cats[0].hp).toBe(100);
-    expect(state.players.get('abc')?.ammo[2]).toBe(2);
+    expect(state.players.get('abc')?.ammo[2]).toBe(3);
+    expect(state.props[0].kind).toBe('barrel');
+    expect(state.hazards[0].radius).toBe(68);
+    expect(state.hazards[0].ownerId).toBe('abc');
   });
 });

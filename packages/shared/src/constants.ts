@@ -13,16 +13,37 @@ export const RECONNECT_SECONDS = 90;
 
 /** Fixed simulation step for shots. Shared by server (authority) and client (playback + preview). */
 export const SIM_DT = 1 / 60;
-export const SIM_MAX_SECONDS = 12;
+export const SIM_MAX_SECONDS = 14;
 
 export const CAT_HALF_WIDTH = 8;
 export const CAT_HEIGHT = 24;
 export const CAT_WALK_SPEED = 96;
 export const CAT_JUMP_SPEED = 335;
+export const CAT_JUMP_HORIZONTAL_SPEED = 140;
+export const AIR_CONTROL_ACCEL = 420;
+export const AIR_CONTROL_MAX_SPEED = 150;
+export const JUMP_COYOTE_TIME = 0.1;
+export const JUMP_BUFFER_TIME = 0.12;
+export const JUMP_DIRECTION_FUEL_COST = 3.5;
+export const ICE_WALK_SPEED_MULT = 1.28;
+export const ICE_SLIDE_ACCEL = 900;
+export const ICE_SLIDE_FRICTION = 2.6;
 export const CAT_GRAVITY = 1150;
 export const FALL_DAMAGE_THRESHOLD = 160;
 export const FALL_DAMAGE_PER_PX = 1 / 7;
 export const FALL_DAMAGE_MAX = 50;
+
+/** Yarn Grapple movement utility */
+export const GRAPPLE_RANGE = 380;
+export const GRAPPLE_MAX_TIME = 1.35;
+export const GRAPPLE_PULL_ACCEL = 1550;
+export const GRAPPLE_MIN_ROPE = 24;
+export const GRAPPLE_MAX_SPEED = 460;
+
+/** Persistent hazard ticking */
+export const HAZARD_TICK_SECONDS = 0.75;
+export const CLOUD_DRIFT_PER_WIND = 5.5;
+export const MAX_CHAIN_BLASTS = 64;
 
 /** One wind unit = this many px/s^2 of horizontal acceleration. */
 export const WIND_ACCEL_PER_UNIT = 15;

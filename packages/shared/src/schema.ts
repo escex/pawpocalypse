@@ -36,10 +36,40 @@ export const PlayerState = schema(
     selectedCatIndex: t.uint8().default(0),
     damageDealt: t.uint16().default(0),
     kills: t.uint8().default(0),
+    /** Selected fuse duration in seconds for fuse-adjustable weapons (Tuna Tin). */
+    fuse: t.float32().default(2.0),
   },
   'PlayerState',
 );
 export type PlayerState = SchemaType<typeof PlayerState>;
+
+export const PropState = schema(
+  {
+    id: t.uint16().default(0),
+    kind: t.string().default('crate'),
+    x: t.float32().default(0),
+    y: t.float32().default(0),
+    hp: t.int16().default(20),
+  },
+  'PropState',
+);
+export type PropState = SchemaType<typeof PropState>;
+
+export const HazardState = schema(
+  {
+    id: t.uint16().default(0),
+    kind: t.string().default('mine'),
+    x: t.float32().default(0),
+    y: t.float32().default(0),
+    radius: t.float32().default(48),
+    ownerId: t.string().default(''),
+    colorIndex: t.uint8().default(0),
+    turnsLeft: t.uint8().default(0),
+    damage: t.uint8().default(0),
+  },
+  'HazardState',
+);
+export type HazardState = SchemaType<typeof HazardState>;
 
 export const RoomState = schema(
   {
@@ -47,7 +77,7 @@ export const RoomState = schema(
     phase: t.string().default('lobby'),
     hostId: t.string().default(''),
     themeChoice: t.string().default('random'),
-    theme: t.string().default('grassland'),
+    theme: t.string().default('garden'),
     seed: t.number().default(1),
     turn: t.uint16().default(0),
     activePlayerId: t.string().default(''),
@@ -58,6 +88,18 @@ export const RoomState = schema(
     winnerId: t.string().default(''),
     round: t.uint16().default(0),
     players: t.map(PlayerState),
+    /** V2: progressive weapon round (starts at 1, advances when every team has acted). */
+    progressionRound: t.uint16().default(1),
+    /** V2: lobby map preview (also used as the seed/theme of the next match). */
+    previewSeed: t.number().default(0),
+    previewTheme: t.string().default('garden'),
+    /** V2: active Yarn Grapple pull (empty cat ref = none). */
+    grappleCatRef: t.string().default(''),
+    grappleAnchorX: t.float32().default(0),
+    grappleAnchorY: t.float32().default(0),
+    /** V2: destructible environmental props and persistent hazards. */
+    props: t.array(PropState),
+    hazards: t.array(HazardState),
   },
   'RoomState',
 );

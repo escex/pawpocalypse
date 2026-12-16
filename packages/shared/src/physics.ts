@@ -1,17 +1,26 @@
 import {
+  AIR_CONTROL_ACCEL,
+  AIR_CONTROL_MAX_SPEED,
   CAT_GRAVITY,
   CAT_HALF_WIDTH,
   CAT_HEIGHT,
+  CAT_JUMP_HORIZONTAL_SPEED,
   CAT_JUMP_SPEED,
   CAT_WALK_SPEED,
   FALL_DAMAGE_MAX,
   FALL_DAMAGE_PER_PX,
   FALL_DAMAGE_THRESHOLD,
+  GRAPPLE_MAX_SPEED,
+  GRAPPLE_MIN_ROPE,
+  GRAPPLE_PULL_ACCEL,
+  GRAPPLE_RANGE,
+  ICE_SLIDE_FRICTION,
+  ICE_WALK_SPEED_MULT,
   WATER_Y,
   WORLD_WIDTH,
 } from './constants';
 import type { TerrainGrid } from './terrain';
-import type { Vec2 } from './types';
+import type { GrappleResult, Vec2 } from './types';
 
 export interface PhysicsCat {
   x: number;
@@ -69,13 +78,29 @@ export function catHasGround(terrain: TerrainGrid, x: number, y: number): boolea
   return false;
 }
 
+/** Material directly under the cat's feet (0 if none). Ice = 4. */
+export function catGroundMaterial(terrain: TerrainGrid, x: number, y: number): number {
+  const left = Math.floor(x - CAT_HALF_WIDTH + 0.001);
+  let px = Math.floor(x);
+  // prefer the material under the centre of the feet
+  if (terrain.get(px, Math.floor(y)) === 1) return terrain.getMaterial(px, Math.floor(y));
+  for (let x2 = left; x2 < left + CAT_HALF_WIDTH * 2; x2++) {
+    if (terrain.get(x2, Math.floor(y)) === 1) return terrain.getMaterial(x2, Math.floor(y));
+  }
+  return 0;
+}
+
+export function isOnIce(terrain: TerrainGrid, cat: PhysicsCat): boolean {
+  return cat.grounded && catGroundMaterial(terrain, cat.x, cat.y) === 4;
+}
+
 function clampCatX(x: number): number {
   const min = CAT_HALF_WIDTH + 2;
   const max = WORLD_WIDTH - CAT_HALF_WIDTH - 2;
   return x < min ? min : x > max ? max : x;
 }
 
-function moveHorizontal(terrain: TerrainGrid, cat: PhysicsCat, dx: number, canStepUp: boolean): boolean {
+export function moveCatHorizontal(terrain: TerrainGrid, cat: PhysicsCat, dx: number, canStepUp: boolean): boolean {
   if (dx === 0) return false;
   const steps = Math.max(1, Math.ceil(Math.abs(dx) / 2));
   const step = dx / steps;
@@ -107,17 +132,7 @@ function moveHorizontal(terrain: TerrainGrid, cat: PhysicsCat, dx: number, canSt
   return moved;
 }
 
-/**
- * Attempts to walk the cat left/right. Depletes nothing here; the caller owns movement fuel.
- * Returns true when the cat actually changed x.
- */
-export function walkCat(terrain: TerrainGrid, cat: PhysicsCat, dir: -1 | 1, dt: number): boolean {
-  if (!cat.alive || !cat.grounded) return false;
-  cat.facing = dir;
-  const dx = dir * CAT_WALK_SPEED * dt;
-  const beforeX = cat.x;
-  const moved = moveHorizontal(terrain, cat, dx, true);
-  // walk down gentle slopes / detect ledges
+function followGroundAfterWalk(terrain: TerrainGrid, cat: PhysicsCat): void {
   if (cat.grounded && !catHasGround(terrain, cat.x, cat.y)) {
     let snapped = false;
     for (let drop = 1; drop <= 9; drop++) {
@@ -133,15 +148,143 @@ export function walkCat(terrain: TerrainGrid, cat: PhysicsCat, dir: -1 | 1, dt: 
       cat.fallStartY = cat.y;
     }
   }
+}
+
+/**
+ * Attempts to walk the cat left/right. Depletes nothing here; the caller owns movement fuel.
+ * Returns true when the cat actually changed x.
+ */
+export function walkCat(terrain: TerrainGrid, cat: PhysicsCat, dir: -1 | 1, dt: number): boolean {
+  if (!cat.alive || !cat.grounded) return false;
+  cat.facing = dir;
+  cat.vx = 0;
+  const dx = dir * CAT_WALK_SPEED * dt;
+  const beforeX = cat.x;
+  const moved = moveCatHorizontal(terrain, cat, dx, true);
+  followGroundAfterWalk(terrain, cat);
   return moved && Math.abs(cat.x - beforeX) > 0.001;
 }
 
-export function tryJump(cat: PhysicsCat): boolean {
+/**
+ * Slippery ice movement: accelerates toward walk speed with low responsiveness, then keeps sliding
+ * with low friction when input stops (dir = 0). Returns true if the cat moved horizontally.
+ */
+export function slideCatOnIce(_terrain: TerrainGrid, cat: PhysicsCat, dir: -1 | 0 | 1, dt: number): boolean {
+  if (!cat.alive || !cat.grounded) return false;
+  const target = dir * CAT_WALK_SPEED * ICE_WALK_SPEED_MULT;
+  if (dir !== 0) {
+    cat.facing = dir;
+    cat.vx += (target - cat.vx) * Math.min(1, dt * 5.5);
+  } else {
+    const dec = ICE_SLIDE_FRICTION * 12 * dt;
+    if (Math.abs(cat.vx) <= dec) cat.vx = 0;
+    else cat.vx -= Math.sign(cat.vx) * dec;
+  }
+  // Horizontal movement is performed by stepCatPhysics using cat.vx (grounded sliding).
+  return Math.abs(cat.vx) > 1;
+}
+
+/** Directional jump: dirX = -1 left, 0 straight up, +1 right. */
+export function tryJump(cat: PhysicsCat, dirX: -1 | 0 | 1 = 0): boolean {
   if (!cat.alive || !cat.grounded) return false;
   cat.grounded = false;
   cat.vy = -CAT_JUMP_SPEED;
+  if (dirX !== 0) {
+    cat.vx = dirX * CAT_JUMP_HORIZONTAL_SPEED;
+    cat.facing = dirX;
+  } else {
+    cat.vx = 0;
+  }
   cat.fallStartY = cat.y;
   return true;
+}
+
+/** Small horizontal acceleration while airborne (server consumes fuel for this). */
+export function applyAirControl(cat: PhysicsCat, dir: -1 | 0 | 1, dt: number): boolean {
+  if (!cat.alive || cat.grounded || dir === 0) return false;
+  cat.vx = Math.max(-AIR_CONTROL_MAX_SPEED, Math.min(AIR_CONTROL_MAX_SPEED, cat.vx + dir * AIR_CONTROL_ACCEL * dt));
+  cat.facing = dir;
+  return true;
+}
+
+/** Casts a yarn grapple ray from the muzzle; returns the first solid pixel within range. */
+export function resolveGrapple(terrain: TerrainGrid, originX: number, originY: number, angleDeg: number, range = GRAPPLE_RANGE): GrappleResult {
+  const rad = (angleDeg * Math.PI) / 180;
+  const dx = Math.cos(rad);
+  const dy = -Math.sin(rad);
+  const step = 4;
+  let lastX = originX;
+  let lastY = originY;
+  for (let d = step; d <= range; d += step) {
+    const x = originX + dx * d;
+    const y = originY + dy * d;
+    if (x < 4 || x > WORLD_WIDTH - 4 || y < 4 || y > WORLD_HEIGHT_SAFE) {
+      return { hit: false, x: lastX, y: lastY, dist: d };
+    }
+    if (terrain.isSolid(x, y)) {
+      return { hit: true, x, y, dist: d };
+    }
+    lastX = x;
+    lastY = y;
+  }
+  return { hit: false, x: lastX, y: lastY, dist: range };
+}
+
+const WORLD_HEIGHT_SAFE = 720;
+
+export interface GrapplePhysicsState {
+  anchorX: number;
+  anchorY: number;
+  ropeLength: number;
+  elapsed: number;
+}
+
+/**
+ * Authoritative grapple pull physics (server tick). Pulls the cat toward the anchor with a
+ * tightening rope + pendulum constraint, reusing normal terrain/wall collision. Cosmetic rope
+ * rendering happens on clients; gameplay position stays server-owned.
+ */
+export function stepGrappleCat(terrain: TerrainGrid, cat: PhysicsCat, gs: GrapplePhysicsState, dt: number): { done: boolean; events: CatPhysicsEvent[] } {
+  gs.elapsed += dt;
+  if (!cat.alive) return { done: true, events: [] };
+  const cx = cat.x;
+  const cy = cat.y - CAT_HEIGHT / 2;
+  let dx = gs.anchorX - cx;
+  let dy = gs.anchorY - cy;
+  let dist = Math.hypot(dx, dy);
+  if (dist < 0.001) dist = 0.001;
+  const nx = dx / dist;
+  const ny = dy / dist;
+
+  // Pull toward anchor
+  cat.vx += nx * GRAPPLE_PULL_ACCEL * dt;
+  cat.vy += ny * GRAPPLE_PULL_ACCEL * dt;
+
+  // Rope constraint for swing feel: remove outward radial velocity when taut
+  if (dist > gs.ropeLength) {
+    const radial = cat.vx * nx + cat.vy * ny;
+    if (radial < 0) {
+      cat.vx -= radial * nx;
+      cat.vy -= radial * ny;
+    }
+  }
+  // Winch the rope shorter over time
+  gs.ropeLength = Math.max(GRAPPLE_MIN_ROPE, Math.min(gs.ropeLength, dist) - 230 * dt);
+
+  const sp = Math.hypot(cat.vx, cat.vy);
+  if (sp > GRAPPLE_MAX_SPEED) {
+    cat.vx *= GRAPPLE_MAX_SPEED / sp;
+    cat.vy *= GRAPPLE_MAX_SPEED / sp;
+  }
+
+  // stepCatPhysics applies gravity + collision; keep cat airborne so upward pulls are not cancelled.
+  cat.grounded = false;
+  cat.fallStartY = cat.y;
+  const events = stepCatPhysics(terrain, cat, dt);
+
+  const nd = Math.hypot(gs.anchorX - cat.x, gs.anchorY - (cat.y - CAT_HEIGHT / 2));
+  const done = nd < 26 || gs.elapsed > 1.35;
+  return { done, events };
 }
 
 /**
@@ -159,8 +302,13 @@ export function stepCatPhysics(terrain: TerrainGrid, cat: PhysicsCat, dt: number
       cat.fallStartY = cat.y;
     } else {
       cat.vy = 0;
-      if (Math.abs(cat.vx) > 1) {
-        moveHorizontal(terrain, cat, cat.vx * dt, false);
+      if (Math.abs(cat.vx) > 1 && catGroundMaterial(terrain, cat.x, cat.y) === 4) {
+        // slippery ice: keep sliding with very low friction
+        moveCatHorizontal(terrain, cat, cat.vx * dt, true);
+        cat.vx *= Math.pow(0.985, dt * 60);
+        followGroundAfterWalk(terrain, cat);
+      } else if (Math.abs(cat.vx) > 1) {
+        moveCatHorizontal(terrain, cat, cat.vx * dt, false);
         cat.vx *= 0.82;
         if (!catHasGround(terrain, cat.x, cat.y)) {
           cat.grounded = false;
@@ -177,7 +325,7 @@ export function stepCatPhysics(terrain: TerrainGrid, cat: PhysicsCat, dt: number
     cat.vy = Math.min(cat.vy + CAT_GRAVITY * dt, 980);
 
     if (Math.abs(cat.vx) > 0.01) {
-      moveHorizontal(terrain, cat, cat.vx * dt, false);
+      moveCatHorizontal(terrain, cat, cat.vx * dt, false);
       cat.vx *= Math.pow(0.985, dt * 60);
       if (Math.abs(cat.vx) < 0.5) cat.vx = 0;
     }
@@ -189,7 +337,6 @@ export function stepCatPhysics(terrain: TerrainGrid, cat: PhysicsCat, dt: number
       const ny = cat.y + dirY * stepLen;
       if (catCollides(terrain, cat.x, ny)) {
         if (dirY > 0) {
-          // find exact contact point between current y and ny
           let lo = cat.y;
           let hi = ny;
           for (let i = 0; i < 5; i++) {
