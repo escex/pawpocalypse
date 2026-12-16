@@ -1,6 +1,6 @@
 # PAWPOCALYPSE — Implementation Plan & Status
 
-This plan was executed milestone by milestone. All six V1 milestones are implemented and verified in this repository, followed by the V2 upgrade (see "V2 upgrade — complete" below and `V2_PLAN.md`). Last verified: typecheck, build, 67 Vitest tests, the two-browser e2e smoke test, and V2 browser checks covering all 5 environments, all 16 weapons, unlock/fuse/cycle controls, hazards and grapple. The V1 sections below are kept as a historical record; current rules/stats/architecture live in `GAME_DESIGN.md` and `README.md`.
+This plan was executed milestone by milestone. All six V1 milestones are implemented and verified in this repository, followed by the V2 upgrade (see "V2 upgrade — complete" below and `V2_PLAN.md`) and the V3 dynamic-battlefield overhaul (see "V3 upgrade — complete" below and `V3_PLAN.md`). Last verified for V3: typecheck, build, 93 Vitest tests (82 engine + 11 real-server integration), the two-browser e2e smoke test against dev and the single-service production build, and Playwright browser checks covering all five environments, 2/3/4-player individual-cat rotation and up-next HUD, minimap rendering/click-pan, wheel zoom, right-drag pan, camera reset, and far-shot camera follow/zoom/return with zero console/page errors. The V1/V2 sections below are kept as a historical record; current rules/stats/architecture live in `GAME_DESIGN.md` and `README.md`.
 
 ## Milestone 1 — Project foundation ✅
 
@@ -69,13 +69,25 @@ Detailed audit/decisions: `V2_PLAN.md`. Summary of what shipped:
 - **Client V2:** 24×24 cat art with outlines/whiskers/expressions and ragdolls; five environment backgrounds/weather/water-lava; material-aware terrain canvas with region repaint; props/hazards/vortex/grapple rope/playback rendering; 16-weapon 2-row arsenal with lock badges, round/next-unlock HUD, unlock banner, selected weapon detail/category, fuse chip + `R`, `[`/`]` cycling, hazard summary, environment name; lobby environment picker + live generated map preview; updated SFX and controls/settings.
 - **Verification:** typecheck, 67 Vitest tests, production build, two-browser E2E smoke test, and Playwright browser checks with zero console/page errors for all 5 environments (lobby previews + in-game), lock/unlock progression, fuse cycling, weapon cycling, all 16 weapons firing/playback, mine/cloud/fire hazard summaries, and Yarn Grapple.
 
+## V3 upgrade — complete ✅
+
+Detailed audit/decisions: `V3_PLAN.md`. Summary of what shipped:
+
+- **World vs. viewport:** logical world expanded to **3200×1080** (`WATER_Y=1000`); Phaser viewport stays **1280×720** as a camera window. All world textures/canvases/graphics use world dimensions; previews/aim/minimap use world coordinates. Lobby map preview uses true 3200:1080 aspect.
+- **Shared V3 engine:** new pure modules `camera.ts` (bounds clamping, quantized zoom 0.45–1.35, dead-zone follow, smooth exponential moves, action framing, minimap/viewport conversions), `turnScheduler.ts` (fixed individual-cat cycle Cat 1s → Cat 2s → Cat 3s, upcoming/alive/round-complete helpers) and `impulse.ts` (per-weapon `{mult, lift}` profiles, steeper radial falloff, vertical lift, obstruction reduction, velocity cap). `physics.ts` adds wall-slam/hard-landing impact events and capped damage; `simulation.ts` uses the new impulse model and emits impact hits. Shared tests: 82 across 7 files.
+- **Maps & spawning V3:** `generateMap` rewritten around composable deterministic components for the large world: mountains/peaks/valleys/chasms, 2 tunnels, cave pockets + vertical shaft, collapsible bridges, raised tower/bank platforms, floating islands/shelves, quantized kitchen terraces and environment landmarks. `computeSpawns` now selects every cat individually via deterministic topology-validated candidates (slope, footprint, stable non-collapsible footing, open-sky clearance, water/edge clearance), spread across map thirds and elevations with snake-draft team assignment; props avoid spawn clearances.
+- **Server V3:** individual spawn placement; fixed per-cat activation scheduler (independent of progression, dead cats/eliminated teams skipped, reconnect restores scheduled cat); cat switching rejected; round progression via participant snapshot + acted refs advancing unlocks only after a full surviving-cat cycle; impact `catEvent` broadcasts; expanded schema/protocol usage unchanged externally; `v:3` metadata. Server integration tests: 11 (incl. individual spawn distribution, full-cycle unlocks, 3/4-player rotation/eliminated-team skipping, reconnect, grapple).
+- **Client V3:** `BattleScene` dynamic local camera (dead-zone follow, smooth transitions, playback action framing of projectiles/explosions/airborne cats, dynamic zoom, bounds clamp, wheel zoom unless Shift, right/middle-drag pan, minimap focus, `C`/button reset) and smaller cat visuals (~0.78) with unchanged 16×24 hitbox. V3 background painter at world dimensions with landmarks, clouds/weather, resized waves/terrain canvases. HUD adds round/turn display, active cat number/name, UP NEXT schedule, display-only line-up, minimap canvas + **C CENTER**; cat switcher removed. Impact FX, dust/hurt/popups and exaggerated ragdolls added.
+- **Verification:** `npm run typecheck`, `npm test` (93 tests), `npm run build`, two-browser e2e on dev and production single-service, plus Playwright checks (zero console/page errors) for all 5 environments, minimap rendering/click-pan, wheel zoom, right-drag pan, reset, far-shot projectile camera follow/zoom/return and 2-/4-player rotation/up-next HUD.
+- **Deferred:** optional Chaos Mode (gusts/supply drops) was not shipped; core V3 systems are complete.
+
 ## How to run / verify
 
 ```bash
 npm install
 npm run dev                 # http://localhost:5173 + server 2567
 npm run typecheck
-npm test                    # 67 tests
+npm test                    # 93 tests (82 engine + 11 server integration)
 npm run build               # dist bundles
 npm start                   # http://localhost:2567 single-service production build
 npm run test:e2e            # against http://localhost:5173 (or GAME_URL=...)
@@ -85,7 +97,9 @@ npm run test:e2e            # against http://localhost:5173 (or GAME_URL=...)
 
 - No accounts, leaderboards, or persistent stats; rooms live in memory and are lost on server restart.
 - Single in-memory instance only; no Redis driver/presence or multi-instance sticky-session setup.
-- No touch/mobile controls; the layout scales but input is keyboard + mouse.
+- No touch/mobile controls; the layout scales but input is keyboard + mouse. V3 camera controls rely on mouse wheel, right/middle-drag and minimap clicks; `C`/button reset plus the minimap are still usable on touch-less setups.
+- Optional V3 Chaos Mode (wind gusts, supply drops, rising water) is not implemented; the core V3 dynamic systems (large maps, per-client camera/minimap, individual spawning and cat rotation, stronger impulse/impact physics) are complete.
+- V3 camera is strictly local/visual; map generation and very large projectile arcs can require manual panning/zooming to inspect distant areas, and the client shot preview remains terrain-only.
 - No public matchmaking/room browser; private rooms only (4-char codes are privacy by obscurity, not passwords).
 - No bots/single-player practice or hot-seat mode; online multiplayer is required to play.
 - Client shot preview follows terrain and the selected weapon/fuse, but ignores cats, props, hazards and some RNG spread (it is a planning aid; authoritative result comes from the server).

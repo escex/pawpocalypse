@@ -64,6 +64,8 @@ To test the production build with the browser smoke test:
 GAME_URL=http://localhost:2567 npm run test:e2e
 ```
 
+V3 uses the same single-service/split deployment model and environment variables as V2. No new server-side services, storage, CDN assets or environment variables are required: the 3200×1080 world, camera, minimap and procedural backgrounds are generated client-side and transmitted to clients as part of the existing web bundle. Client and server must be deployed from the same V3 commit because V3 changes simulation/impulse/spawning/scheduler behavior and adds `impact` events; redeploy both together. Verify the production single-service build with typecheck, `npm test` (93 tests), `npm run build`, `/health`, and the e2e smoke test above.
+
 ## Option A deployment recipes
 
 ### Render (blueprint included)
