@@ -20,6 +20,8 @@ import {
   THEME_IDS,
   TURN_SECONDS,
   WEAPON_IDS,
+  WORLD_HEIGHT,
+  WORLD_WIDTH,
   CatState,
   HazardState,
   PlayerState,
@@ -39,6 +41,7 @@ import {
   type MovePayload,
   type OutcomeWeaponId,
   type RoundAdvanceMessage,
+  type ScheduledTurn,
   type SelectCatPayload,
   type ShotMessage,
   type ShotOutcome,
@@ -53,10 +56,12 @@ import {
   type TurnStartMessage,
   type WeaponId,
   WEAPONS,
+  aliveRefsFromTeams,
   applyAirControl,
   applyCarveOps,
   applyCollapseRuns,
   assignHost,
+  buildActivationCycle,
   carveCircle,
   catDisplayName,
   catGroundMaterial,
@@ -65,7 +70,6 @@ import {
   clampFuseFor,
   collapseUnsupported,
   computeSpawns,
-  firstAliveCat,
   generateMap,
   generateProps,
   getMuzzle,
@@ -73,12 +77,13 @@ import {
   getWeapon,
   getWeaponsUnlockedAtRound,
   hasAliveCats,
+  isRoundComplete,
   isThemeId,
   isWeaponId,
   isWeaponUnlocked,
   mineBlastSpec,
   mulberry32,
-  nextAlivePlayerId,
+  nextAliveActivation,
   resolveGrapple,
   resolveShot,
   resolveWorldBlast,
@@ -93,7 +98,6 @@ import {
   sanitizeTargetY,
   sanitizeTeamName,
   sanitizeThemeChoice,
-  shuffle,
   slideCatOnIce,
   stepCatPhysics,
   stepGrappleCat,
@@ -189,7 +193,8 @@ export class PawRoom extends Room<{ state: RoomState }> {
   private terrain: TerrainGrid | null = null;
   private carves: CarveOp[] = [];
   private collapseHistory: CollapseRun[] = [];
-  private turnOrder: string[] = [];
+  private activationOrder: ScheduledTurn[] = [];
+  private activationIndex = -1;
   private catLocal = new Map<string, LocalCat>();
   private propsLocal: SimProp[] = [];
   private hazardsLocal: WorldHazardLocal[] = [];
@@ -204,8 +209,9 @@ export class PawRoom extends Room<{ state: RoomState }> {
   private grapple: ActiveGrapple | null = null;
   private nextOrder = 0;
   private turnSeconds = TURN_SECONDS;
-  private roundTeams = new Set<string>();
-  private actedTeams = new Set<string>();
+  /** Refs alive at the start of the current progression round + refs that already acted/died. */
+  private roundParticipants = new Set<string>();
+  private actedRefs = new Set<string>();
   private hazardTickAccum = 0;
 
   async onAuth(_client: Client, _options: unknown, context: AuthContext): Promise<boolean> {
@@ -236,7 +242,7 @@ export class PawRoom extends Room<{ state: RoomState }> {
     this.patchRate = 50;
     this.autoDispose = true;
     try {
-      await this.setMatchmaking({ private: true, unlisted: true, metadata: { code: this.roomId, game: 'pawpocalypse', v: 2 } });
+      await this.setMatchmaking({ private: true, unlisted: true, metadata: { code: this.roomId, game: 'pawpocalypse', v: 3 } });
     } catch {
       // Non-fatal: custom room codes still work without matchmaking metadata.
     }
@@ -375,9 +381,6 @@ export class PawRoom extends Room<{ state: RoomState }> {
       this.cancelGrapple();
     }
     this.state.players.delete(client.sessionId);
-    this.turnOrder = this.turnOrder.filter((id) => id !== client.sessionId);
-    this.roundTeams.delete(client.sessionId);
-    this.actedTeams.delete(client.sessionId);
     if (this.state.players.size === 0) {
       this.nextOrder = 0;
       return;
@@ -527,8 +530,8 @@ export class PawRoom extends Room<{ state: RoomState }> {
     this.collapseHistory = [];
     this.carves = [];
     this.grapple = null;
-    this.roundTeams.clear();
-    this.actedTeams.clear();
+    this.roundParticipants.clear();
+    this.actedRefs.clear();
     this.hazardTickAccum = 0;
     this.jumpMeta = { coyote: 0, buffer: 0 };
     this.jumpQueued = false;
@@ -543,7 +546,8 @@ export class PawRoom extends Room<{ state: RoomState }> {
     this.resolveTimer?.clear();
     this.resolveTimer = null;
     this.pendingResolution = null;
-    this.turnOrder = [];
+    this.activationOrder = [];
+    this.activationIndex = -1;
     this.catLocal.clear();
     this.clearWorldObjects();
     this.state.progressionRound = 1;
@@ -610,15 +614,14 @@ export class PawRoom extends Room<{ state: RoomState }> {
 
     this.state.round = Math.min(65535, this.state.round + 1);
     this.state.progressionRound = 1;
-    const roundRng = mulberry32((seed ^ Math.imul(this.state.round, 0x9e3779b1)) >>> 0);
-    const playerIds = Array.from(this.state.players.keys());
-    this.turnOrder = shuffle(roundRng, playerIds);
 
     const sortedPlayers = Array.from(this.state.players.values()).sort((a, b) => a.order - b.order);
     const spawns = computeSpawns(this.terrain, sortedPlayers.length, seed);
     const spawnSlotsFlat = spawns.flat();
+    this.activationOrder = buildActivationCycle(sortedPlayers.map((p) => p.id));
+    this.activationIndex = -1;
 
-    // Destructible props generated deterministically from the same seed, avoiding spawn clusters.
+    // Destructible props generated deterministically from the same seed, avoiding individual spawns.
     this.propsLocal = generateProps(this.terrain, seed, theme, spawnSlotsFlat);
     this.syncPropsToState();
     this.syncHazardsToState();
@@ -628,7 +631,7 @@ export class PawRoom extends Room<{ state: RoomState }> {
       const teamSpawns = spawns[teamIndex] ?? [];
       for (let k = 0; k < CATS_PER_TEAM; k++) {
         const cat = p.cats[k];
-        const slot = teamSpawns[k] ?? { x: 160 + teamIndex * 180, y: 320, facing: 1 };
+        const slot = teamSpawns[k] ?? { x: 230 + teamIndex * 240, y: 420, facing: 1 };
         cat.x = slot.x;
         cat.y = slot.y;
         cat.hp = CAT_MAX_HP;
@@ -657,21 +660,28 @@ export class PawRoom extends Room<{ state: RoomState }> {
       p.power = 70;
       p.fuse = 2;
       const firstCat = this.catLocal.get(refOf(p.id, 0));
-      p.targetX = clamp((firstCat?.x ?? 640) + (p.cats[0]?.facing === -1 ? -180 : 180), 20, 1260);
-      p.targetY = clamp((firstCat?.y ?? 400) - 90, 40, 640);
+      const facing0 = p.cats[0]?.facing ?? 1;
+      p.targetX = clamp((firstCat?.x ?? WORLD_WIDTH / 2) + (facing0 === -1 ? -320 : 320), 40, WORLD_WIDTH - 40);
+      p.targetY = clamp((firstCat?.y ?? 500) - 140, 60, WORLD_HEIGHT - 140);
       p.damageDealt = 0;
       p.kills = 0;
       for (let i = 0; i < WEAPON_IDS.length; i++) p.ammo[i] = INITIAL_AMMO[i];
     });
 
-    this.roundTeams = new Set(sortedPlayers.map((p) => p.id));
-    this.actedTeams.clear();
+    // Round progression participants are snapshotted independently from the activation cycle.
+    this.roundParticipants = aliveRefsFromTeams(sortedPlayers);
+    this.actedRefs.clear();
 
-    const firstId = this.turnOrder[0] ?? '';
+    const firstActivation = nextAliveActivation(this.activationOrder, -1, (pid, catIdx) => this.isCatAlive(pid, catIdx));
+    const firstSlot = firstActivation?.slot ?? this.activationOrder[0] ?? { playerId: '', catIndex: 0, ref: '' };
+    this.activationIndex = firstActivation?.index ?? 0;
+    const firstPlayer = this.state.players.get(firstSlot.playerId);
+    if (firstPlayer) firstPlayer.selectedCatIndex = firstSlot.catIndex;
+
     this.state.winnerId = '';
     this.state.turn = 1;
-    this.state.activePlayerId = firstId;
-    this.state.activeCatIndex = 0;
+    this.state.activePlayerId = firstSlot.playerId;
+    this.state.activeCatIndex = firstSlot.catIndex;
     this.state.wind = windForTurn(1, seed);
     this.state.turnRemaining = this.turnSeconds;
     this.state.moveFuel = 100;
@@ -683,16 +693,29 @@ export class PawRoom extends Room<{ state: RoomState }> {
     this.moveFuelFloat = 100;
     this.turnDeadline = Date.now() + this.turnSeconds * 1000;
 
-    const matchMsg: MatchStartMessage = { seed, theme, turn: 1, activePlayerId: firstId, progressionRound: 1 };
+    const matchMsg: MatchStartMessage = { seed, theme, turn: 1, activePlayerId: firstSlot.playerId, progressionRound: 1 };
     this.broadcast(MSG.MATCH_START, matchMsg);
     const turnMsg: TurnStartMessage = {
-      activePlayerId: firstId,
-      activeCatIndex: 0,
+      activePlayerId: firstSlot.playerId,
+      activeCatIndex: firstSlot.catIndex,
       wind: this.state.wind,
       turn: 1,
       reason: 'start',
     };
     this.broadcast(MSG.TURN_START, turnMsg);
+  }
+
+  private isCatAlive(playerId: string, catIndex: number): boolean {
+    const player = this.state.players.get(playerId);
+    const cat = player?.cats[catIndex];
+    if (!player || !cat || !cat.alive || cat.hp <= 0) return false;
+    const local = this.catLocal.get(refOf(playerId, catIndex));
+    return local ? local.alive && local.hp > 0 : true;
+  }
+
+  private isRefAlive(ref: string): boolean {
+    const { playerId, catIndex } = parseRef(ref);
+    return this.isCatAlive(playerId, catIndex);
   }
 
   // ---------------------------------------------------------------------------
@@ -737,26 +760,9 @@ export class PawRoom extends Room<{ state: RoomState }> {
   }
 
   private handleSelectCat(client: Client, payload: Record<string, unknown>): void {
-    const ctx = this.requireActive(client, true);
-    if (!ctx) return;
-    const body = payload as Partial<SelectCatPayload>;
-    const catIndex = typeof body.catIndex === 'number' ? Math.floor(body.catIndex) : -1;
-    if (catIndex < 0 || catIndex >= CATS_PER_TEAM) {
-      this.sendToast(client, 'error', 'Invalid cat.');
-      return;
-    }
-    const cat = ctx.player.cats[catIndex];
-    if (!cat || !cat.alive) {
-      this.sendToast(client, 'error', 'That cat has been eliminated.');
-      return;
-    }
-    if (this.state.activeCatIndex !== catIndex) {
-      this.state.activeCatIndex = catIndex;
-      ctx.player.selectedCatIndex = catIndex;
-      this.moveInput = { left: false, right: false };
-      this.jumpQueued = false;
-      this.jumpMeta = { coyote: JUMP_COYOTE_TIME, buffer: 0 };
-    }
+    void payload;
+    if (!this.requireActive(client, true)) return;
+    this.sendToast(client, 'error', 'Cat turns are fixed by the activation order.');
   }
 
   private applyAimFields(player: PlayerState, body: Partial<AimPayload>, client?: Client): void {
@@ -1100,17 +1106,18 @@ export class PawRoom extends Room<{ state: RoomState }> {
     this.broadcast(MSG.GAME_OVER, msg);
   }
 
+  /**
+   * Progression round: advances only after every cat alive at round start has acted, died or left.
+   * Separate from the activation cycle (which schedules one cat at a time) and weapon unlocks.
+   */
   private checkRoundProgress(): void {
-    if (this.roundTeams.size === 0) return;
-    const done = (id: string): boolean => {
-      if (this.actedTeams.has(id)) return true;
-      const p = this.state.players.get(id);
-      return !p || !hasAliveCats(p);
-    };
-    if (!Array.from(this.roundTeams).every(done)) return;
-    const alivePlayers = Array.from(this.state.players.values()).filter((p) => hasAliveCats(p));
-    this.roundTeams = new Set(alivePlayers.map((p) => p.id));
-    this.actedTeams.clear();
+    if (this.roundParticipants.size === 0) return;
+    if (!isRoundComplete(this.roundParticipants, this.actedRefs, (ref) => this.isRefAlive(ref))) return;
+    const alivePlayers = Array.from(this.state.players.values())
+      .filter((p) => hasAliveCats(p))
+      .sort((a, b) => a.order - b.order);
+    this.roundParticipants = aliveRefsFromTeams(alivePlayers);
+    this.actedRefs.clear();
     if (alivePlayers.length <= 1) return;
     this.state.progressionRound = Math.min(65535, this.state.progressionRound + 1);
     const unlocked = getWeaponsUnlockedAtRound(this.state.progressionRound);
@@ -1126,9 +1133,10 @@ export class PawRoom extends Room<{ state: RoomState }> {
     if (this.state.phase === 'gameover') return;
     this.cancelGrapple();
     const previousId = this.state.activePlayerId;
-    if (previousId) this.actedTeams.add(previousId);
+    const previousCat = this.state.activeCatIndex;
+    if (previousId) this.actedRefs.add(refOf(previousId, previousCat));
 
-    // Persistent hazards lose one turn of lifetime at the end of each turn (newly created ones are skipped).
+    // Persistent hazards lose one activation of lifetime at the end of each turn (new ones skipped).
     let hazardsChanged = false;
     for (const h of this.hazardsLocal) {
       if ((h.kind === 'cloud' || h.kind === 'fire') && h.bornTurn < this.state.turn) {
@@ -1138,30 +1146,27 @@ export class PawRoom extends Room<{ state: RoomState }> {
     }
     if (hazardsChanged) {
       const before = this.hazardsLocal.length;
-      this.hazardsLocal = this.hazardsLocal.filter((h) => h.kind !== 'cloud' && h.kind !== 'fire' ? true : h.turnsLeft > 0);
+      this.hazardsLocal = this.hazardsLocal.filter((h) => (h.kind !== 'cloud' && h.kind !== 'fire' ? true : h.turnsLeft > 0));
       if (this.hazardsLocal.length !== before) hazardsChanged = true;
       this.syncHazardsToState();
     }
 
     this.checkRoundProgress();
 
-    const nextId = nextAlivePlayerId(this.turnOrder, this.state.players, previousId);
-    if (!nextId) {
+    const next = nextAliveActivation(this.activationOrder, this.activationIndex, (pid, catIdx) => this.isCatAlive(pid, catIdx));
+    if (!next) {
       this.endGame('');
       return;
     }
-    const nextPlayer = this.state.players.get(nextId);
+    const nextPlayer = this.state.players.get(next.slot.playerId);
     if (!nextPlayer) {
       this.endGame('');
       return;
     }
-    const catIndex = firstAliveCat(nextPlayer, nextPlayer.selectedCatIndex);
-    if (catIndex < 0) {
-      this.endGame('');
-      return;
-    }
+    this.activationIndex = next.index;
+    const catIndex = next.slot.catIndex;
     this.state.turn = Math.min(65535, this.state.turn + 1);
-    this.state.activePlayerId = nextId;
+    this.state.activePlayerId = next.slot.playerId;
     this.state.activeCatIndex = catIndex;
     nextPlayer.selectedCatIndex = catIndex;
     this.state.wind = windForTurn(this.state.turn, this.state.seed);
@@ -1175,7 +1180,7 @@ export class PawRoom extends Room<{ state: RoomState }> {
     this.turnDeadline = Date.now() + this.turnSeconds * 1000;
 
     const msg: TurnStartMessage = {
-      activePlayerId: nextId,
+      activePlayerId: next.slot.playerId,
       activeCatIndex: catIndex,
       wind: this.state.wind,
       turn: this.state.turn,
@@ -1206,19 +1211,15 @@ export class PawRoom extends Room<{ state: RoomState }> {
     }
 
     const player = this.state.players.get(this.state.activePlayerId);
-    if (!player) return;
-    let catIndex = this.state.activeCatIndex;
-    let local = this.catLocal.get(refOf(player.id, catIndex));
+    if (!player) {
+      this.advanceTurn('eliminated');
+      return;
+    }
+    const catIndex = this.state.activeCatIndex;
+    const local = this.catLocal.get(refOf(player.id, catIndex));
     if (!local || !local.alive) {
-      catIndex = firstAliveCat(player, catIndex);
-      if (catIndex < 0) {
-        this.advanceTurn('eliminated');
-        return;
-      }
-      this.state.activeCatIndex = catIndex;
-      player.selectedCatIndex = catIndex;
-      local = this.catLocal.get(refOf(player.id, catIndex));
-      if (!local) return;
+      this.advanceTurn('eliminated');
+      return;
     }
 
     const dt = clamp(deltaMs / 1000, 0, 0.05);
@@ -1248,9 +1249,9 @@ export class PawRoom extends Room<{ state: RoomState }> {
         }
         let activeDied = !local.alive;
         for (const ev of res.events) {
-          if (ev.type === 'fallDamage' || ev.type === 'water') {
+          if (ev.type === 'fallDamage' || ev.type === 'water' || ev.type === 'impact') {
             const catEvent: CatEventMessage = {
-              kind: ev.type === 'water' ? 'water' : 'fall',
+              kind: ev.type === 'water' ? 'water' : ev.type === 'impact' ? 'impact' : 'fall',
               catRef: refOf(player.id, catIndex),
               amount: ev.amount,
               x: local.x,
@@ -1345,9 +1346,9 @@ export class PawRoom extends Room<{ state: RoomState }> {
 
     let activeDied = !local.alive;
     for (const ev of events) {
-      if (ev.type === 'fallDamage' || ev.type === 'water') {
+      if (ev.type === 'fallDamage' || ev.type === 'water' || ev.type === 'impact') {
         const catEvent: CatEventMessage = {
-          kind: ev.type === 'water' ? 'water' : 'fall',
+          kind: ev.type === 'water' ? 'water' : ev.type === 'impact' ? 'impact' : 'fall',
           catRef: refOf(player.id, catIndex),
           amount: ev.amount,
           x: local.x,
@@ -1378,7 +1379,7 @@ export class PawRoom extends Room<{ state: RoomState }> {
     let drifted = false;
     for (const h of this.hazardsLocal) {
       if (h.kind !== 'cloud') continue;
-      const nx = clamp(h.x + this.state.wind * CLOUD_DRIFT_PER_WIND * dt, h.radius, WORLD_WIDTH_SAFE - h.radius);
+      const nx = clamp(h.x + this.state.wind * CLOUD_DRIFT_PER_WIND * dt, h.radius, WORLD_WIDTH - h.radius);
       if (Math.abs(nx - h.x) > 0.01) {
         h.x = nx;
         drifted = true;
@@ -1536,9 +1537,9 @@ export class PawRoom extends Room<{ state: RoomState }> {
       for (let step = 0; step < 240; step++) {
         const evs = stepCatPhysics(this.terrain, cat, 1 / 60);
         for (const ev of evs) {
-          if (ev.type === 'fallDamage' || ev.type === 'water') {
+          if (ev.type === 'fallDamage' || ev.type === 'water' || ev.type === 'impact') {
             const catEvent: CatEventMessage = {
-              kind: ev.type === 'water' ? 'water' : 'fall',
+              kind: ev.type === 'water' ? 'water' : ev.type === 'impact' ? 'impact' : 'fall',
               catRef: ref,
               amount: ev.amount,
               x: cat.x,
@@ -1680,5 +1681,3 @@ export class PawRoom extends Room<{ state: RoomState }> {
     client.send(MSG.TERRAIN_SYNC, msg);
   }
 }
-
-const WORLD_WIDTH_SAFE = 1280;

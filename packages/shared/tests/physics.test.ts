@@ -6,6 +6,7 @@ import {
   CAT_JUMP_SPEED,
   CAT_SKINS,
   GRAPPLE_MAX_TIME,
+  GRAPPLE_RANGE,
   THEME_IDS,
   WATER_Y,
   WEAPON_IDS,
@@ -316,7 +317,7 @@ describe('cat physics', () => {
     const hit = resolveGrapple(terrain, 200, 500, -45);
     expect(hit.hit).toBe(true);
     expect(hit.y).toBeGreaterThanOrEqual(600);
-    expect(hit.dist).toBeLessThanOrEqual(380);
+    expect(hit.dist).toBeLessThanOrEqual(GRAPPLE_RANGE);
     // wall to the right
     terrain.fillRect(340, 300, 360, 600, true);
     const hitWall = resolveGrapple(terrain, 200, 520, 0);
@@ -326,7 +327,7 @@ describe('cat physics', () => {
     // straight up is open sky
     const miss = resolveGrapple(terrain, 200, 500, 90);
     expect(miss.hit).toBe(false);
-    expect(miss.dist).toBe(380);
+    expect(miss.dist).toBe(GRAPPLE_RANGE);
   });
 
   it('grapple pull moves the cat toward the anchor, ends at the anchor, and does not cause fall damage', () => {
@@ -367,5 +368,62 @@ describe('cat physics', () => {
 describe('V2 environments sanity', () => {
   it('exposes five environment ids', () => {
     expect(THEME_IDS).toEqual(['garden', 'junkyard', 'arctic', 'volcano', 'kitchen']);
+  });
+});
+
+describe('V3 collision impacts & velocity stability', () => {
+  it('applies capped impact damage when a fast airborne cat slams into a wall', () => {
+    const terrain = flatTerrain(500);
+    terrain.fillRect(400, 300, 420, 500, true, 3);
+    const cat = makeCat(360, 460);
+    cat.grounded = false;
+    cat.vx = 900;
+    cat.vy = 0;
+    let impact: { amount: number; killed: boolean } | null = null;
+    for (let i = 0; i < 60 && !impact; i++) {
+      const evs = stepCatPhysics(terrain, cat, 1 / 60);
+      for (const e of evs) if (e.type === 'impact') impact = e;
+      if (cat.grounded) break;
+    }
+    expect(impact).not.toBeNull();
+    expect(impact!.amount).toBeGreaterThan(0);
+    expect(impact!.amount).toBeLessThanOrEqual(26);
+    expect(cat.hp).toBeLessThan(100);
+    expect(cat.x).toBeLessThanOrEqual(392.5);
+    expect(catCollides(terrain, cat.x, cat.y)).toBe(false);
+  });
+
+  it('emits impact damage on hard landings while keeping fall damage intact', () => {
+    const terrain = flatTerrain(900);
+    const cat = makeCat(200, 100);
+    cat.grounded = false;
+    cat.vy = 950;
+    let impactDmg = 0;
+    let fallDmg = 0;
+    for (let i = 0; i < 120 && !cat.grounded; i++) {
+      for (const ev of stepCatPhysics(terrain, cat, 1 / 60)) {
+        if (ev.type === 'impact') impactDmg += ev.amount;
+        if (ev.type === 'fallDamage') fallDmg += ev.amount;
+      }
+    }
+    expect(cat.grounded).toBe(true);
+    expect(fallDmg).toBeGreaterThan(40);
+    expect(impactDmg).toBeGreaterThan(0);
+    expect(cat.hp).toBe(Math.max(0, 100 - fallDmg - impactDmg));
+    expect(cat.alive).toBe(cat.hp > 0);
+  });
+
+  it('caps runaway horizontal/vertical velocity before physics integration', () => {
+    const terrain = flatTerrain(500);
+    const cat = makeCat(300, 400);
+    cat.grounded = false;
+    cat.vx = 5000;
+    cat.vy = -5000;
+    for (let i = 0; i < 30; i++) {
+      stepCatPhysics(terrain, cat, 1 / 60);
+      expect(Math.hypot(cat.vx, cat.vy)).toBeLessThanOrEqual(1150.001);
+      expect(Number.isFinite(cat.x) && Number.isFinite(cat.y)).toBe(true);
+      expect(catCollides(terrain, cat.x, cat.y)).toBe(false);
+    }
   });
 });

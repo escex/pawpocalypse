@@ -100,7 +100,7 @@ export interface HitEvent {
   y: number;
   catRef: string;
   amount: number;
-  kind: 'explosion' | 'fall' | 'water' | 'direct';
+  kind: 'explosion' | 'fall' | 'water' | 'direct' | 'impact';
   killed: boolean;
 }
 
@@ -297,4 +297,4 @@ export interface GrappleResult {
   dist: number;
 }
 
-export type CatEventKind = 'fall' | 'water' | 'cloud' | 'fire';
+export type CatEventKind = 'fall' | 'water' | 'cloud' | 'fire' | 'impact';

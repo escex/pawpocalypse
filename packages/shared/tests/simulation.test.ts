@@ -232,7 +232,7 @@ describe('V1 shot resolution regressions', () => {
 
   it('projectiles vanish with a splash when they hit water', () => {
     const terrain = flatTerrain(600);
-    terrain.fillRect(0, 600, WORLD_WIDTH, 700, false);
+    terrain.fillRect(0, 600, WORLD_WIDTH, WORLD_HEIGHT, false);
     const outcome = resolveShot({
       terrain,
       cats: [makeCat('p1:0', 200, 200)],
@@ -591,5 +591,148 @@ describe('V2 weapon behaviours', () => {
     const { cats } = runShot({ terrain: terrain2, cats: [shooter, victim], weaponId: 'cannon', angleDeg: 45, power: 70 });
     const v = cats.find((c) => c.ref === 'p2:0')!;
     expect(v.hp).toBeLessThan(30);
+  });
+});
+
+describe('V3 explosive chaos physics', () => {
+  it('launches nearby cats much farther than V2 and keeps falloff distance-dependent', () => {
+    const terrain = flatTerrain(600);
+    const near = makeCat('p1:0', 800, 600, 0);
+    const mid = makeCat('p2:0', 850, 600, 1);
+    const far = makeCat('p3:0', 950, 600, 2);
+    const outcome = resolveWorldBlast({
+      terrain,
+      cats: [near, mid, far],
+      wind: 0,
+      rngSeed: 1,
+      blast: {
+        x: 780,
+        y: 590,
+        damage: 30,
+        radius: 90,
+        carveRadius: 0,
+        knockback: 360,
+        penetration: 1,
+        roughness: 0,
+        weaponId: 'zooka',
+        kind: 'rocket',
+      },
+    });
+    const nearTrack = outcome.catTracks.find((t) => t.catRef === 'p1:0')!;
+    const midTrack = outcome.catTracks.find((t) => t.catRef === 'p2:0')!;
+    expect(nearTrack).toBeTruthy();
+    expect(near.x - 800).toBeGreaterThan(150); // V2 center-ish rockets moved a fraction of this
+    expect(mid.x - 850).toBeGreaterThan(50);
+    expect(near.x - 800).toBeGreaterThan(mid.x - 850);
+    expect(Math.min(...nearTrack.points.map((p) => p.y))).toBeLessThan(600 - 20);
+    expect(Math.min(...midTrack.points.map((p) => p.y))).toBeLessThan(600);
+    expect(far.hp).toBe(100);
+    expect(outcome.hits.length).toBe(2);
+  });
+
+  it('gives heavy ordnance much stronger impulse identity and vertical launches', () => {
+    const runBlast = (weaponId: 'zooka' | 'cannon') => {
+      const terrain = flatTerrain(600);
+      const cat = makeCat('p1:0', 800, 600, 0);
+      const outcome = resolveWorldBlast({
+        terrain,
+        cats: [cat],
+        wind: 0,
+        rngSeed: 1,
+        blast: {
+          x: 800,
+          y: 598,
+          damage: 20,
+          radius: weaponId === 'cannon' ? 160 : 90,
+          carveRadius: 0,
+          knockback: weaponId === 'cannon' ? 680 : 360,
+          penetration: 1,
+          roughness: 0,
+          weaponId,
+          kind: weaponId === 'cannon' ? 'cannon' : 'rocket',
+        },
+      });
+      const track = outcome.catTracks.find((t) => t.catRef === 'p1:0')!;
+      const maxDistance = Math.max(...track.points.map((p) => Math.hypot(p.x - 800, p.y - 600)));
+      return {
+        cat,
+        minY: Math.min(...track.points.map((p) => p.y)),
+        distance: maxDistance,
+      };
+    };
+    const zooka = runBlast('zooka');
+    const cannon = runBlast('cannon');
+    expect(zooka.minY).toBeLessThan(600 - 150); // strong vertical launch
+    expect(cannon.minY).toBeLessThan(zooka.minY - 60);
+    expect(cannon.distance).toBeGreaterThan(zooka.distance * 1.6);
+    expect(cannon.cat.hp).toBeLessThan(100);
+  });
+
+  it('includes impact hits from powerful collisions in the shot outcome', () => {
+    const terrain = flatTerrain(600);
+    terrain.fillRect(480, 300, 502, 600, true, 3);
+    const cat = makeCat('p1:0', 450, 600, 0);
+    const outcome = resolveWorldBlast({
+      terrain,
+      cats: [cat],
+      wind: 0,
+      rngSeed: 2,
+      blast: {
+        x: 400,
+        y: 592,
+        damage: 5,
+        radius: 90,
+        carveRadius: 0,
+        knockback: 520,
+        penetration: 1,
+        roughness: 0,
+        weaponId: 'zooka',
+        kind: 'rocket',
+      },
+    });
+    expect(outcome.hits.some((h) => h.kind === 'impact')).toBe(true);
+    expect(cat.x).toBeLessThanOrEqual(472.5);
+    expect(cat.hp).toBeLessThan(100);
+  });
+
+  it('chains multiple explosions and still ends with finite stable cat state', () => {
+    const mines: SimMine[] = [
+      { id: 1, x: 760, y: 590, ownerId: 'p2' },
+      { id: 2, x: 820, y: 590, ownerId: 'p2' },
+    ];
+    const runChain = () => {
+      const terrain = flatTerrain(600);
+      const cat = makeCat('p1:0', 800, 600, 0);
+      const outcome = resolveWorldBlast({
+        terrain,
+        cats: [cat],
+        wind: 0,
+        rngSeed: 1,
+        mines,
+        blast: {
+          x: 800,
+          y: 592,
+          damage: 20,
+          radius: 120,
+          carveRadius: 0,
+          knockback: 360,
+          penetration: 1,
+          roughness: 0,
+          weaponId: 'zooka',
+          kind: 'rocket',
+        },
+      });
+      return { outcome, cat };
+    };
+    const first = runChain();
+    const second = runChain();
+    const outcome = first.outcome;
+    const cat = first.cat;
+    expect(outcome.explosions.length).toBeGreaterThanOrEqual(3);
+    expect(Number.isFinite(cat.x) && Number.isFinite(cat.y)).toBe(true);
+    expect(cat.alive === false || (cat.hp >= 0 && cat.hp <= 100)).toBe(true);
+    const final = outcome.finalCats.find((c) => c.ref === 'p1:0')!;
+    expect(Number.isFinite(final.x) && Number.isFinite(final.y)).toBe(true);
+    expect(JSON.stringify(outcome)).toBe(JSON.stringify(second.outcome));
   });
 });

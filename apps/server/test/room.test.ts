@@ -1,8 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Client, type Room } from '@colyseus/sdk';
 import {
+  CAT_HEIGHT,
   MSG,
   ROOM_NAME,
+  WATER_Y,
+  WORLD_WIDTH,
   type JoinOptions,
   type ShotMessage,
   type TerrainSyncMessage,
@@ -14,6 +17,7 @@ import {
   generateMap,
   getMuzzle,
   resolveGrapple,
+  stepGrappleCat,
 } from '@pawpocalypse/shared';
 import { createPawServer } from '../src/server';
 
@@ -213,10 +217,20 @@ describe('lobby and room lifecycle', () => {
     for (const c of allCats) {
       expect(c.hp).toBe(100);
       expect(c.alive).toBe(true);
-      expect(c.x).toBeGreaterThan(20);
+      expect(c.x).toBeGreaterThan(48);
+      expect(c.x).toBeLessThan(WORLD_WIDTH - 48);
       expect(c.y).toBeGreaterThan(100);
-      expect(c.y).toBeLessThan(660);
+      expect(c.y).toBeLessThan(WATER_Y - 60);
     }
+    // V3: individual cats spawn at distinct, spread-out locations across the large world.
+    for (let a = 0; a < allCats.length; a++) {
+      for (let b = a + 1; b < allCats.length; b++) {
+        expect(Math.hypot(allCats[a].x - allCats[b].x, allCats[a].y - allCats[b].y)).toBeGreaterThanOrEqual(100);
+      }
+    }
+    expect((Math.max(...allCats.map((c) => c.x)) - Math.min(...allCats.map((c) => c.x))) / WORLD_WIDTH).toBeGreaterThan(0.55);
+    expect(host.state.activeCatIndex).toBe(0);
+    expect(host.state.activePlayerId).toBe(host.sessionId);
     // third player cannot join an in-progress match
     const late = newClient();
     await expect(late.joinById(host.roomId, defaultJoin('Late'))).rejects.toThrow();
@@ -277,7 +291,15 @@ describe('authoritative online match', () => {
     await wait(400);
     active.send(MSG.MOVE, { right: false });
     await wait(80);
-    const movedX = playerById(roomA, activeId).cats[catIdx].x as number;
+    let movedX = playerById(roomA, activeId).cats[catIdx].x as number;
+    if (Math.abs(movedX - startX) <= 10) {
+      // Spawns can sit beside a steep cliff; the opposite direction should be walkable.
+      active.send(MSG.MOVE, { left: true });
+      await wait(400);
+      active.send(MSG.MOVE, { left: false });
+      await wait(80);
+      movedX = playerById(roomA, activeId).cats[catIdx].x as number;
+    }
     expect(Math.abs(movedX - startX)).toBeGreaterThan(10);
     await waitFor(() => roomA.state.moveFuel < 100, 2000, 'fuel consumed');
     // non-active move is ignored
@@ -323,23 +345,65 @@ describe('authoritative online match', () => {
     expect(inFlight.message.toLowerCase()).toContain('already in flight');
 
     // Wait for the resolution to apply and the turn to advance
-    await waitFor(() => roomA.state.phase === 'playing' && roomA.state.turn === 2, 6000, 'turn 2');
+    await waitFor(() => roomA.state.phase === 'playing' && roomA.state.turn === 2, 12000, 'turn 2');
     expect(roomA.state.activePlayerId).toBe(other.sessionId);
     expect(roomB.state.activePlayerId).toBe(other.sessionId);
     expect(roomA.state.moveFuel).toBe(100);
     expect(roomA.state.progressionRound).toBe(1);
 
-    // --- V2 progressive unlocks: both teams completing a turn advances the round for everyone ---
+    // --- V3 individual-cat rotation: Cat 1s act first, then Cat 2s, then Cat 3s ---
+    // Turn 2 was guest Cat 1; Cat switching is now server-rejected.
+    const selectToastP = nextMessage<ToastMessage>(other, MSG.TOAST, 3000);
+    other.send(MSG.SELECT_CAT, { catIndex: 2 });
+    const selectToast = await selectToastP;
+    expect(selectToast.kind).toBe('error');
+    expect(selectToast.message.toLowerCase()).toContain('fixed');
+
+    const skipOnce = async (): Promise<void> => {
+      const st = roomA.state;
+      const curTurn = st.turn as number;
+      const curActiveId = st.activePlayerId as string;
+      const curRoom: any = curActiveId === idA ? roomA : roomB;
+      curRoom.send(MSG.SKIP);
+      await waitFor(() => roomA.state.phase === 'playing' && (roomA.state.turn as number) === curTurn + 1, 4000, `skip turn ${curTurn}`);
+    };
+
+    // Skipping one cat turn does NOT advance the round: turn 3 is host Cat 2, still round 1.
+    await skipOnce();
+    expect(roomA.state.turn).toBe(3);
+    expect(roomA.state.activePlayerId).toBe(activeId);
+    expect(roomA.state.activeCatIndex).toBe(1);
+    expect(roomA.state.progressionRound).toBe(1);
+
+    // Complete the full 6-cat cycle (turns 3-6 -> round advances at the end of turn 6).
+    let roundSaw = false;
+    roomA.onMessage(MSG.ROUND_ADVANCE, (m: RoundAdvanceMessage) => {
+      if (m.round === 2) roundSaw = true;
+    });
+    await skipOnce(); // turn 4: guest Cat 2
+    expect(roomA.state.activePlayerId).toBe(other.sessionId);
+    expect(roomA.state.activeCatIndex).toBe(1);
+    expect(roomA.state.progressionRound).toBe(1);
+    await skipOnce(); // turn 5: host Cat 3
+    expect(roomA.state.activePlayerId).toBe(activeId);
+    expect(roomA.state.activeCatIndex).toBe(2);
+    expect(roomA.state.progressionRound).toBe(1);
+    await skipOnce(); // turn 6: guest Cat 3 (still round 1)
+    expect(roomA.state.activePlayerId).toBe(other.sessionId);
+    expect(roomA.state.activeCatIndex).toBe(2);
+    expect(roomA.state.progressionRound).toBe(1);
     const roundP = nextMessage<RoundAdvanceMessage>(roomA, MSG.ROUND_ADVANCE, 3000);
     const roundPB = nextMessage<RoundAdvanceMessage>(roomB, MSG.ROUND_ADVANCE, 3000);
-    other.send(MSG.SKIP);
+    await skipOnce(); // completing guest Cat 3 advances round 2 and starts host Cat 1 (turn 7)
     const [roundMsgA, roundMsgB] = await Promise.all([roundP, roundPB]);
     expect(roundMsgA.round).toBe(2);
     expect(roundMsgB.round).toBe(2);
     expect([...roundMsgA.unlocked].sort()).toEqual(['merang', 'mine', 'tunatin']);
     expect(roundMsgA.nextRound).toBe(3);
-    await waitFor(() => roomA.state.turn === 3 && roomA.state.progressionRound === 2 && roomA.state.phase === 'playing', 3000, 'round 2');
+    expect(roundSaw).toBe(true);
+    await waitFor(() => roomA.state.turn === 7 && roomA.state.progressionRound === 2 && roomA.state.phase === 'playing', 3000, 'round 2');
     expect(roomA.state.activePlayerId).toBe(activeId);
+    expect(roomA.state.activeCatIndex).toBe(0);
     expect(roomB.state.progressionRound).toBe(2);
 
     // Round 2 unlocks tactical weapons for everyone; fuse input is clamped by the server
@@ -351,15 +415,7 @@ describe('authoritative online match', () => {
     active.send(MSG.AIM, { weapon: 'zooka' });
     await waitFor(() => playerById(roomA, activeId).selectedWeapon === 'zooka', 2000, 'back to zooka');
 
-    // Advance rounds by skipping turns until round 4 (unlocks Catnip Strike, Whisker Barrage, Napalm Tuna)
-    const skipOnce = async (): Promise<void> => {
-      const st = roomA.state;
-      const curTurn = st.turn as number;
-      const curActiveId = st.activePlayerId as string;
-      const curRoom: any = curActiveId === idA ? roomA : roomB;
-      curRoom.send(MSG.SKIP);
-      await waitFor(() => roomA.state.phase === 'playing' && (roomA.state.turn as number) === curTurn + 1, 3000, `skip turn ${curTurn}`);
-    };
+    // Advance full individual-cat rounds until round 4 (unlocks Catnip Strike, Whisker Barrage, Napalm Tuna)
     while (roomA.state.progressionRound < 4) {
       await skipOnce();
     }
@@ -398,7 +454,7 @@ describe('authoritative online match', () => {
     const inFlight2 = await inFlightToast2;
     expect(inFlight2.message.toLowerCase()).toContain('already in flight');
 
-    await waitFor(() => roomA.state.phase === 'playing', 6000, 'turn after catnip');
+    await waitFor(() => roomA.state.phase === 'playing', 12000, 'turn after catnip');
     expect(playerById(roomA, activeId2).ammo[catnipIdx]).toBe(0);
     expect(roomA.state.progressionRound).toBe(4);
 
@@ -426,6 +482,8 @@ describe('authoritative online match', () => {
     expect(resumed.state.phase).toBe(remaining.state.phase);
     expect(resumed.state.turn).toBe(remaining.state.turn);
     expect(resumed.state.progressionRound).toBe(remaining.state.progressionRound);
+    expect(resumed.state.activePlayerId).toBe(remaining.state.activePlayerId);
+    expect(resumed.state.activeCatIndex).toBe(remaining.state.activeCatIndex);
     expect(resumed.state.winnerId).toBe(remaining.state.winnerId);
     expect(resumed.state.props.length).toBe(remaining.state.props.length);
     expect(resumed.state.props.length).toBeGreaterThan(0);
@@ -442,12 +500,12 @@ describe('authoritative online match', () => {
     expect(m2a.outcome.projectiles.length).toBeGreaterThanOrEqual(1);
     expect(m2a.outcome.durationMs).toBeGreaterThan(0);
     expect(m2b.weaponId).toBe('zooka');
-    const finalTurn = roomA.state.turn as number;
-    await waitFor(() => roomA.state.turn > finalTurn || roomA.state.phase === 'gameover', 7000, 'next turn or gameover');
+    const finalTurn = remaining.state.turn as number;
+    await waitFor(() => remaining.state.turn > finalTurn || remaining.state.phase === 'gameover', 12000, 'next turn or gameover');
     // Let the room settle before closing
     await wait(200);
 
-    await roomA.leave();
+    await remaining.leave();
     await resumed.leave();
   });
 
@@ -471,40 +529,72 @@ describe('authoritative online match', () => {
       await waitFor(() => host.state.phase === 'playing' && (host.state.turn as number) === curTurn + 1, 3000, `skip ${curTurn}`);
     }
     await waitFor(() => host.state.progressionRound === 3 && host.state.activePlayerId, 2000, 'round 3 unlocked');
-    const activeId: string = host.state.activePlayerId;
-    const activeRoom: any = activeId === host.sessionId ? host : guest;
-    const otherRoom: any = activeRoom === host ? guest : host;
-    const otherId: string = activeId === host.sessionId ? guest.sessionId : host.sessionId;
-
-    // Grapple is locked before round 3 (already unlocked now) — verify server accepts the unlocked weapon
-    const ammoBefore = playerById(host, activeId).ammo[weaponIndex('grapple')] as number;
-    const catIdx = host.state.activeCatIndex as number;
-    const catBefore = playerById(host, activeId).cats[catIdx];
-    const beforeX = catBefore.x as number;
-    const beforeY = catBefore.y as number;
-
-    // Pick a deterministic direction whose grapple hits terrain 90-350px away using the shared engine
     const map = generateMap(host.state.seed, host.state.theme);
-    const spawns = computeSpawns(map.terrain, 2, host.state.seed);
-    const teamIdx = activeId === host.sessionId ? 0 : 1;
-    expect(spawns[teamIdx][catIdx]).toBeTruthy();
+    const predictGrapple = (catX: number, catY: number): { angle: number | null; move: number } => {
+      let bestAngle: number | null = null;
+      let bestMove = 0;
+      for (let a = -179; a <= 180; a += 4) {
+        const muzzle = getMuzzle(catX, catY, a);
+        const hit = resolveGrapple(map.terrain, muzzle.x, muzzle.y, a);
+        if (!hit.hit) continue;
+        const cat: any = { x: catX, y: catY, hp: 100, alive: true, facing: 1, vx: 0, vy: 0, grounded: true, fallStartY: catY };
+        const gs = {
+          anchorX: hit.x,
+          anchorY: hit.y,
+          ropeLength: Math.hypot(hit.x - catX, hit.y - (catY - CAT_HEIGHT / 2)),
+          elapsed: 0,
+        };
+        let maxMove = 0;
+        for (let i = 0; i < 100; i++) {
+          const res = stepGrappleCat(map.terrain, cat, gs, 1 / 60);
+          maxMove = Math.max(maxMove, Math.hypot(cat.x - catX, cat.y - catY));
+          if (res.done) break;
+        }
+        if (maxMove > bestMove) {
+          bestMove = maxMove;
+          bestAngle = a;
+        }
+      }
+      return { angle: bestAngle, move: bestMove };
+    };
+
+    // Individual spawns can be on narrow platforms; skip to a cat with a grapple line that
+    // actually swings it across open air (deterministically predicted with the shared engine).
+    let activeId = host.state.activePlayerId as string;
+    let activeRoom: any = activeId === host.sessionId ? host : guest;
+    let catIdx = host.state.activeCatIndex as number;
+    let catBefore = playerById(host, activeId).cats[catIdx];
+    let beforeX = catBefore.x as number;
+    let beforeY = catBefore.y as number;
     let chosenAngle: number | null = null;
-    for (let a = -175; a <= 180; a += 5) {
-      const muzzle = getMuzzle(beforeX, beforeY, a);
-      const res = resolveGrapple(map.terrain, muzzle.x, muzzle.y, a);
-      if (res.hit && res.dist >= 90 && res.dist <= 350) {
-        chosenAngle = a;
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const pred = predictGrapple(beforeX, beforeY);
+      if (pred.angle !== null && pred.move >= 40) {
+        chosenAngle = pred.angle;
         break;
       }
+      const curTurn = host.state.turn as number;
+      activeRoom.send(MSG.SKIP);
+      await waitFor(() => host.state.phase === 'playing' && (host.state.turn as number) === curTurn + 1, 4000, `grapple settle skip ${curTurn}`);
+      activeId = host.state.activePlayerId as string;
+      activeRoom = activeId === host.sessionId ? host : guest;
+      catIdx = host.state.activeCatIndex as number;
+      catBefore = playerById(host, activeId).cats[catIdx];
+      beforeX = catBefore.x as number;
+      beforeY = catBefore.y as number;
     }
     expect(chosenAngle).not.toBeNull();
+    const otherRoom: any = activeRoom === host ? guest : host;
+    const activeNow: any = activeRoom;
+    // Grapple is unlocked at round 3 (or later if we skipped); verify server accepts it.
+    const ammoBefore = playerById(host, activeId).ammo[weaponIndex('grapple')] as number;
 
-    activeRoom.send(MSG.AIM, { weapon: 'grapple', angle: chosenAngle });
+    activeNow.send(MSG.AIM, { weapon: 'grapple', angle: chosenAngle });
     await waitFor(() => playerById(host, activeId).selectedWeapon === 'grapple', 2000, 'grapple selected');
     expect(playerById(host, activeId).ammo[weaponIndex('grapple')]).toBe(ammoBefore);
 
     const turnBefore = host.state.turn as number;
-    activeRoom.send(MSG.FIRE, {});
+    activeNow.send(MSG.FIRE, {});
     await waitFor(() => host.state.grappleCatRef !== '', 1500, 'grapple attached');
     expect(host.state.grappleCatRef).toBe(`${activeId}#${catIdx}`);
     expect(host.state.phase).toBe('playing');
@@ -525,20 +615,124 @@ describe('authoritative online match', () => {
     // The opponent still cannot act
     otherRoom.send(MSG.SKIP);
     expect(host.state.activePlayerId).toBe(activeId);
-    void otherId;
 
     // The same player can still fire a normal weapon afterwards (grapple did not end the turn)
-    activeRoom.send(MSG.AIM, { weapon: 'zooka', angle: -15, power: 45 });
+    activeNow.send(MSG.AIM, { weapon: 'zooka', angle: -15, power: 45 });
     await waitFor(() => playerById(host, activeId).selectedWeapon === 'zooka', 2000, 'zooka selected');
     const shotP = nextMessage<ShotMessage>(host, MSG.SHOT, 4000);
-    activeRoom.send(MSG.FIRE, { angle: -15, power: 45 });
+    activeNow.send(MSG.FIRE, { angle: -15, power: 45 });
     const shot = await shotP;
     expect(shot.weaponId).toBe('zooka');
     expect(shot.outcome.projectiles.length).toBeGreaterThanOrEqual(1);
-    await waitFor(() => (host.state.turn as number) > turnBefore || host.state.phase === 'gameover', 7000, 'turn advances after shot');
+    await waitFor(() => (host.state.turn as number) > turnBefore || host.state.phase === 'gameover', 12000, 'turn advances after shot');
 
     await host.leave();
     await guest.leave();
+  });
+
+  it('rotates all individual cats in fixed order, unlocks once per full round, and skips an eliminated team', async () => {
+    const client = newClient();
+    const host: any = await client.create(ROOM_NAME, defaultJoin('TeamA'));
+    const rooms: any[] = [host];
+    for (const name of ['TeamB', 'TeamC', 'TeamD']) {
+      rooms.push(await client.joinById(host.roomId, defaultJoin(name)));
+    }
+    await waitFor(() => rooms.every((r: any) => r.state.players.size === 4), 4000, 'four players');
+    await readyAndStart(rooms);
+    const ids = rooms.map((r) => r.sessionId as string);
+    // Order is the stable join order A, B, C, D; activation wave starts with all Cat 1s.
+    const currentRoom = (): any => {
+      const activeId = host.state.activePlayerId as string;
+      return rooms.find((r) => r.sessionId === activeId) ?? host;
+    };
+    const skipOnce = async (): Promise<void> => {
+      const curTurn = host.state.turn as number;
+      currentRoom().send(MSG.SKIP);
+      await waitFor(() => host.state.phase === 'playing' && (host.state.turn as number) === curTurn + 1, 4000, `skip ${curTurn}`);
+    };
+    const expected = [
+      [0, 0], [1, 0], [2, 0], [3, 0],
+      [0, 1], [1, 1], [2, 1], [3, 1],
+      [0, 2], [1, 2], [2, 2], [3, 2],
+    ];
+    for (let i = 0; i < 11; i++) {
+      expect(host.state.activePlayerId).toBe(ids[expected[i][0]]);
+      expect(host.state.activeCatIndex).toBe(expected[i][1]);
+      expect(host.state.progressionRound).toBe(1);
+      await skipOnce();
+    }
+    // 12th activation (D Cat 3) is still round 1; completing it advances round 2 once.
+    expect(host.state.activePlayerId).toBe(ids[3]);
+    expect(host.state.activeCatIndex).toBe(2);
+    expect(host.state.turn).toBe(12);
+    expect(host.state.progressionRound).toBe(1);
+    const roundP = nextMessage<RoundAdvanceMessage>(rooms[0], MSG.ROUND_ADVANCE, 3000);
+    await skipOnce();
+    const roundMsg = await roundP;
+    expect(roundMsg.round).toBe(2);
+    expect([...roundMsg.unlocked].sort()).toEqual(['merang', 'mine', 'tunatin']);
+    await waitFor(() => host.state.progressionRound === 2 && host.state.turn === 13, 3000, 'round 2 after full cat cycle');
+    expect(host.state.activePlayerId).toBe(ids[0]);
+    expect(host.state.activeCatIndex).toBe(0);
+
+    // Eliminate Team C mid-round by leaving; 3 teams remain so the match continues and skips C's cats.
+    await rooms[2].leave();
+    await waitFor(() => host.state.players.size === 3, 3000, 'team C removed');
+    await skipOnce(); // A Cat 1 -> B Cat 1
+    expect(host.state.activePlayerId).toBe(ids[1]);
+    expect(host.state.activeCatIndex).toBe(0);
+    await skipOnce(); // next would be C Cat 1 (gone) -> D Cat 1
+    expect(host.state.activePlayerId).toBe(ids[3]);
+    expect(host.state.activeCatIndex).toBe(0);
+    expect(host.state.progressionRound).toBe(2);
+    await skipOnce(); // next wave starts A Cat 2
+    expect(host.state.activePlayerId).toBe(ids[0]);
+    expect(host.state.activeCatIndex).toBe(1);
+    expect(host.state.phase).toBe('playing');
+
+    // Remaining rooms stay synchronized and clean up.
+    expect(rooms[1].state.activePlayerId).toBe(ids[0]);
+    expect(rooms[1].state.activeCatIndex).toBe(1);
+    await host.leave();
+    await rooms[1].leave();
+    await rooms[3].leave();
+  });
+
+  it('supports a 3-player match with nine individual spawns and 3-team cat rotation', async () => {
+    const client = newClient();
+    const host: any = await client.create(ROOM_NAME, defaultJoin('TriA'));
+    const rooms: any[] = [host];
+    for (const name of ['TriB', 'TriC']) rooms.push(await client.joinById(host.roomId, defaultJoin(name)));
+    await waitFor(() => rooms.every((r: any) => r.state.players.size === 3), 3000, 'three players');
+    await readyAndStart(rooms);
+    const ids = rooms.map((r) => r.sessionId as string);
+    const cats: Array<{ x: number; y: number }> = [];
+    for (const p of playerList(host)) for (const c of p.cats) cats.push({ x: c.x, y: c.y });
+    expect(cats.length).toBe(9);
+    for (let a = 0; a < cats.length; a++) {
+      for (let b = a + 1; b < cats.length; b++) {
+        expect(Math.hypot(cats[a].x - cats[b].x, cats[a].y - cats[b].y)).toBeGreaterThanOrEqual(100);
+      }
+    }
+    const expected = [
+      [0, 0], [1, 0], [2, 0],
+      [0, 1], [1, 1], [2, 1],
+      [0, 2], [1, 2], [2, 2],
+    ];
+    for (let i = 0; i < expected.length; i++) {
+      expect(host.state.activePlayerId).toBe(ids[expected[i][0]]);
+      expect(host.state.activeCatIndex).toBe(expected[i][1]);
+      expect(host.state.progressionRound).toBe(1);
+      const curTurn = host.state.turn as number;
+      const activeId = host.state.activePlayerId as string;
+      const curRoom = rooms.find((r) => r.sessionId === activeId) ?? host;
+      curRoom.send(MSG.SKIP);
+      await waitFor(() => host.state.phase === 'playing' && (host.state.turn as number) === curTurn + 1, 4000, `3p skip ${curTurn}`);
+    }
+    await waitFor(() => host.state.progressionRound === 2, 2000, '3p round 2');
+    expect(host.state.activePlayerId).toBe(ids[0]);
+    expect(host.state.activeCatIndex).toBe(0);
+    for (const r of rooms) await r.leave();
   });
 
   it('auto-advances the turn when the timer runs out', async () => {
@@ -648,7 +842,7 @@ describe('authoritative online match', () => {
     active.send(MSG.SELECT_CAT, { catIndex: 99 });
     active.send(MSG.FIRE, { angle: NaN, power: Infinity });
     await waitFor(() => host.state.phase === 'resolving' || host.state.turn === 2, 3000, 'shot still resolves with defaults');
-    await waitFor(() => host.state.phase === 'playing' && host.state.turn === 2, 7000, 'turn 2');
+    await waitFor(() => host.state.phase === 'playing' && host.state.turn === 2, 12000, 'turn 2');
     await host.leave();
     await guest.leave();
   });

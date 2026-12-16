@@ -152,15 +152,15 @@ export function propBlastSpec(prop: SimProp): BlastSpec | null {
 export function propsCharge(env: ThemeId): PropKind[] {
   switch (env) {
     case 'garden':
-      return ['barrel', 'crate', 'boomcrate', 'rock', 'crate', 'rock'];
+      return ['barrel', 'crate', 'boomcrate', 'rock', 'crate', 'rock', 'barrel', 'crate', 'boomcrate', 'rock'];
     case 'junkyard':
-      return ['barrel', 'barrel', 'boomcrate', 'crate', 'rock', 'barrel', 'crate', 'rock', 'boomcrate'];
+      return ['barrel', 'barrel', 'boomcrate', 'crate', 'rock', 'barrel', 'crate', 'rock', 'boomcrate', 'barrel', 'crate', 'boomcrate', 'rock'];
     case 'arctic':
-      return ['crate', 'rock', 'boomcrate', 'barrel', 'rock', 'crate', 'rock'];
+      return ['crate', 'rock', 'boomcrate', 'barrel', 'rock', 'crate', 'rock', 'barrel', 'boomcrate', 'crate'];
     case 'volcano':
-      return ['barrel', 'rock', 'barrel', 'boomcrate', 'rock', 'crate', 'barrel'];
+      return ['barrel', 'rock', 'barrel', 'boomcrate', 'rock', 'crate', 'barrel', 'boomcrate', 'rock', 'barrel', 'crate'];
     case 'kitchen':
-      return ['crate', 'barrel', 'boomcrate', 'crate', 'barrel', 'rock', 'boomcrate'];
+      return ['crate', 'barrel', 'boomcrate', 'crate', 'barrel', 'rock', 'boomcrate', 'crate', 'barrel', 'rock'];
     default:
       return ['barrel', 'crate', 'boomcrate', 'rock'];
   }
@@ -187,13 +187,13 @@ export function generateProps(terrain: TerrainGrid, seed: number, env: ThemeId, 
     const kind = kinds[i];
     const def = PROP_DEFS[kind];
     let found = false;
-    for (let attempt = 0; attempt < 70 && !found; attempt++) {
+    for (let attempt = 0; attempt < 150 && !found; attempt++) {
       const x = Math.round(randRange(rng, 70, W - 70));
-      const nearSpawn = avoidXs.some((ax) => Math.abs(ax - x) < 52);
+      const nearSpawn = avoidXs.some((ax) => Math.abs(ax - x) < 62);
       if (nearSpawn) continue;
-      if (placed.some((p) => Math.abs(p.x - x) < 46)) continue;
+      if (placed.some((p) => Math.abs(p.x - x) < 58)) continue;
       const y = terrainSurfaceY(terrain, x);
-      if (y < 80 || y > WATER_Y - 34) continue;
+      if (y < 100 || y > WATER_Y - 36) continue;
       if (terrain.get(x, y) !== 1) continue;
       // avoid spots blocked by overhead bridges/platforms/caves (try a slightly different x)
       if (terrain.get(x, y - 1) === 1 || terrain.get(x, y - 2) === 1) continue;

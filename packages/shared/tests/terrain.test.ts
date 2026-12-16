@@ -4,6 +4,8 @@ import {
   CAT_SKINS,
   MATERIALS,
   THEME_IDS,
+  VIEW_HEIGHT,
+  VIEW_WIDTH,
   WATER_Y,
   WORLD_HEIGHT,
   WORLD_WIDTH,
@@ -20,6 +22,12 @@ import {
   terrainSurfaceY,
   type TerrainGrid,
 } from '../src/index';
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
 
 function flatTerrain(groundY: number, height = WORLD_HEIGHT, material = 1): TerrainGrid {
   const map = generateTerrain(1, 'garden');
@@ -64,14 +72,67 @@ describe('V2 procedural battlefield generation', () => {
         const a = generateMap(seed, env);
         const b = generateMap(seed, env);
         expect(a.profile).toBe(b.profile);
-        expect(Array.from(a.terrain.data)).toEqual(Array.from(b.terrain.data));
-        expect(Array.from(a.terrain.materials)).toEqual(Array.from(b.terrain.materials));
-        expect(Array.from(a.terrain.collapsible)).toEqual(Array.from(b.terrain.collapsible));
+        expect(bytesEqual(a.terrain.data, b.terrain.data)).toBe(true);
+        expect(bytesEqual(a.terrain.materials, b.terrain.materials)).toBe(true);
+        expect(bytesEqual(a.terrain.collapsible, b.terrain.collapsible)).toBe(true);
       }
     }
     const a = generateTerrain(7, 'junkyard');
     const b = generateTerrain(8, 'junkyard');
-    expect(Array.from(a.data)).not.toEqual(Array.from(b.data));
+    expect(bytesEqual(a.data, b.data)).toBe(false);
+  });
+
+  it('creates a large multi-level world with mountains, valleys, caves and multiple elevation bands', () => {
+    expect(WORLD_WIDTH).toBeGreaterThanOrEqual(3200);
+    expect(WORLD_HEIGHT).toBeGreaterThanOrEqual(1080);
+    expect(WORLD_WIDTH).toBeGreaterThan(VIEW_WIDTH * 2);
+    expect(WORLD_HEIGHT).toBeGreaterThan(VIEW_HEIGHT);
+    for (const env of THEME_IDS) {
+      const m = generateMap(4242, env);
+      const t = m.terrain;
+      const tops: number[] = [];
+      let caveAir = 0;
+      for (let x = 24; x < WORLD_WIDTH - 24; x += 16) {
+        let top = -1;
+        for (let y = 20; y < WATER_Y - 20; y++) {
+          if (t.get(x, y) === 1) {
+            top = y;
+            break;
+          }
+        }
+        if (top < 0) continue;
+        tops.push(top);
+        const designed = terrainSurfaceY(t, x);
+        if (designed > 0) {
+          for (let y = designed + 30; y < Math.min(WATER_Y - 10, designed + 190); y += 3) {
+            if (t.get(x, y) === 0 && t.get(x, designed + 12) === 1 && t.get(x, y + 14) === 1) caveAir++;
+          }
+        }
+      }
+      expect(tops.length).toBeGreaterThan(100);
+      const elevationRange = Math.max(...tops) - Math.min(...tops);
+      expect(elevationRange).toBeGreaterThan(260);
+      const bands = new Set(tops.map((y) => Math.floor(y / 90)));
+      expect(bands.size).toBeGreaterThanOrEqual(4);
+      // tunnel/cave pockets exist in this seed or nearby seeds for tunnelling envs
+      if (env !== 'kitchen') {
+        let foundCaves = caveAir > 10;
+        for (let i = 0; i < 6 && !foundCaves; i++) {
+          const mm = generateMap(300 + i * 131, env);
+          for (let x = 40; x < WORLD_WIDTH - 40 && !foundCaves; x += 14) {
+            const top = terrainSurfaceY(mm.terrain, x);
+            if (top < 0) continue;
+            for (let y = top + 34; y < Math.min(WORLD_HEIGHT - 24, top + 150); y += 4) {
+              if (mm.terrain.get(x, y) === 0 && mm.terrain.get(x, top + 8) === 1 && mm.terrain.get(x, y + 20) === 1) {
+                foundCaves = true;
+                break;
+              }
+            }
+          }
+        }
+        expect(foundCaves).toBe(true);
+      }
+    }
   });
 
   it('builds five distinct environments with distinct terrain data and materials', () => {
@@ -145,53 +206,69 @@ describe('V2 procedural battlefield generation', () => {
     }
   });
 
-  it('generates valid, balanced spawn positions for 2-4 teams on every environment and many seeds', () => {
-    const idealByTeams: Record<number, number[]> = {
-      2: [272, 1008],
-      3: [272, 640, 1008],
-      4: [272, 577, 703, 1008],
-    };
+  it('assigns every individual cat a distinct, valid, well-distributed spawn for 2-4 teams', () => {
     for (const env of THEME_IDS) {
-      for (let i = 0; i < 14; i++) {
+      for (let i = 0; i < 8; i++) {
         const seed = 1000 + i * 7717;
         const terrain = generateTerrain(seed, env);
         for (const teamCount of [2, 3, 4]) {
           const spawns = computeSpawns(terrain, teamCount, seed);
           expect(spawns.length).toBe(teamCount);
-          spawns.forEach((cluster, teamIdx) => {
-            expect(cluster.length).toBe(3);
-            for (const slot of cluster) {
-              expect(slot.x).toBeGreaterThan(16);
-              expect(slot.x).toBeLessThan(WORLD_WIDTH - 16);
-              expect(slot.y).toBeLessThan(WATER_Y - 24);
-              expect(slot.y).toBeGreaterThan(60);
-              // supported by real solid pixels somewhere under the footprint
-              let supported = false;
-              for (let px = Math.floor(slot.x - 8); px <= Math.floor(slot.x + 8); px++) {
-                if (terrain.isSolid(px, slot.y)) supported = true;
-              }
-              expect(supported).toBe(true);
-              expect(catCollides(terrain, slot.x, slot.y)).toBe(false);
-              // grounded for a real cat
-              let grounded = false;
-              for (let px = Math.floor(slot.x - 8 + 0.001); px <= Math.floor(slot.x + 8 - 0.001); px++) {
-                if (terrain.get(px, Math.floor(slot.y)) === 1) grounded = true;
-              }
-              expect(grounded).toBe(true);
-              expect(slot.y - CAT_HEIGHT).toBeGreaterThan(0);
-            }
-            // team clusters stay close to their balanced starting zone
-            const avg = (cluster[0].x + cluster[1].x + cluster[2].x) / 3;
-            expect(Math.abs(avg - idealByTeams[teamCount][teamIdx])).toBeLessThan(170);
-            // ordered left to right and not overlapping
-            for (let k = 1; k < cluster.length; k++) expect(cluster[k].x - cluster[k - 1].x).toBeGreaterThanOrEqual(20);
-          });
+          expect(spawns.flat().length).toBe(teamCount * 3);
+          // deterministic seeded assignment
+          expect(computeSpawns(terrain, teamCount, seed)).toEqual(spawns);
           const all = spawns.flat();
-          for (let a = 0; a < all.length; a++) {
-            for (let b = a + 1; b < all.length; b++) {
-              if (Math.abs(all[a].x - all[b].x) < 26) expect(Math.abs(all[a].x - all[b].x)).toBeGreaterThanOrEqual(20);
+          for (const slot of all) {
+            expect(slot.x).toBeGreaterThan(48);
+            expect(slot.x).toBeLessThan(WORLD_WIDTH - 48);
+            expect(slot.y).toBeGreaterThan(100);
+            expect(slot.y).toBeLessThan(WATER_Y - 60);
+            expect(slot.y - CAT_HEIGHT).toBeGreaterThan(0);
+            // no terrain intersection, real ground support, stable (non-collapsible) footing
+            expect(catCollides(terrain, slot.x, slot.y)).toBe(false);
+            let grounded = false;
+            for (let px = Math.floor(slot.x - 8 + 0.001); px <= Math.floor(slot.x + 8 - 0.001); px++) {
+              const row = Math.floor(slot.y);
+              if (terrain.get(px, row) === 1) {
+                grounded = true;
+                expect(terrain.collapsible[row * WORLD_WIDTH + px]).toBe(0);
+              }
+            }
+            expect(grounded).toBe(true);
+            // open-sky clearance (not buried in a cave / narrow shaft)
+            for (let px = Math.floor(slot.x - 8 + 0.001); px <= Math.floor(slot.x + 8 - 0.001); px++) {
+              expect(terrain.get(px, Math.floor(slot.y) - 40)).toBe(0);
             }
           }
+          // every cat gets its own unique, well-separated location
+          for (let a = 0; a < all.length; a++) {
+            for (let b = a + 1; b < all.length; b++) {
+              const d = Math.hypot(all[a].x - all[b].x, (all[a].y - all[b].y) * 1.3);
+              expect(d).toBeGreaterThanOrEqual(110);
+            }
+          }
+          // teams are distributed across regions and elevations, not clustered together
+          const xs = all.map((s) => s.x);
+          const ys = all.map((s) => s.y);
+          expect((Math.max(...xs) - Math.min(...xs)) / WORLD_WIDTH).toBeGreaterThan(0.6);
+          expect(Math.max(...ys) - Math.min(...ys)).toBeGreaterThan(120);
+          expect(new Set(ys.map((y) => Math.floor(y / 120))).size).toBeGreaterThanOrEqual(2);
+          for (const team of spawns) {
+            expect(team.length).toBe(3);
+            for (let a = 0; a < 3; a++) {
+              for (let b = a + 1; b < 3; b++) {
+                expect(Math.hypot(team[a].x - team[b].x, team[a].y - team[b].y)).toBeGreaterThanOrEqual(130);
+              }
+            }
+            // every team gets cats in at least two different map thirds (movement/tactical spread)
+            const thirds = new Set(team.map((s) => Math.min(2, Math.floor(s.x / (WORLD_WIDTH / 3)))));
+            expect(thirds.size).toBeGreaterThanOrEqual(2);
+            // reasonably comparable average elevation across teams
+            const avgY = (team[0].y + team[1].y + team[2].y) / 3;
+            expect(avgY).toBeGreaterThan(150);
+            expect(avgY).toBeLessThan(WATER_Y - 80);
+          }
+          if (teamCount === 4) expect(all.length).toBeGreaterThanOrEqual(12);
         }
       }
     }

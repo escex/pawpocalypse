@@ -1,6 +1,10 @@
-export const WORLD_WIDTH = 1280;
-export const WORLD_HEIGHT = 720;
-export const WATER_Y = 664;
+/** V3: large world separated from the logical viewport. */
+export const WORLD_WIDTH = 3200;
+export const WORLD_HEIGHT = 1080;
+export const WATER_Y = 1000;
+/** Logical camera viewport size (Phaser canvas / camera math); world is much larger. */
+export const VIEW_WIDTH = 1280;
+export const VIEW_HEIGHT = 720;
 
 export const MAX_PLAYERS = 4;
 export const CATS_PER_TEAM = 3;
@@ -33,8 +37,14 @@ export const FALL_DAMAGE_THRESHOLD = 160;
 export const FALL_DAMAGE_PER_PX = 1 / 7;
 export const FALL_DAMAGE_MAX = 50;
 
+/** V3 explosion physics: sensible velocity cap for launched cats + collision impact tuning. */
+export const CAT_MAX_SPEED = 1150;
+export const IMPACT_WALL_SPEED = 520;
+export const IMPACT_LAND_SPEED = 780;
+export const IMPACT_DAMAGE_MAX = 26;
+
 /** Yarn Grapple movement utility */
-export const GRAPPLE_RANGE = 380;
+export const GRAPPLE_RANGE = 460;
 export const GRAPPLE_MAX_TIME = 1.35;
 export const GRAPPLE_PULL_ACCEL = 1550;
 export const GRAPPLE_MIN_ROPE = 24;

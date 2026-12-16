@@ -16,9 +16,14 @@ import {
   GRAPPLE_RANGE,
   ICE_SLIDE_FRICTION,
   ICE_WALK_SPEED_MULT,
+  IMPACT_DAMAGE_MAX,
+  IMPACT_LAND_SPEED,
+  IMPACT_WALL_SPEED,
   WATER_Y,
+  WORLD_HEIGHT,
   WORLD_WIDTH,
 } from './constants';
+import { clampCatVelocity } from './impulse';
 import type { TerrainGrid } from './terrain';
 import type { GrappleResult, Vec2 } from './types';
 
@@ -34,7 +39,7 @@ export interface PhysicsCat {
   fallStartY: number;
 }
 
-export type CatPhysicsEventType = 'land' | 'fallDamage' | 'water' | 'jump';
+export type CatPhysicsEventType = 'land' | 'fallDamage' | 'water' | 'jump' | 'impact';
 
 export interface CatPhysicsEvent {
   type: CatPhysicsEventType;
@@ -218,7 +223,7 @@ export function resolveGrapple(terrain: TerrainGrid, originX: number, originY: n
   for (let d = step; d <= range; d += step) {
     const x = originX + dx * d;
     const y = originY + dy * d;
-    if (x < 4 || x > WORLD_WIDTH - 4 || y < 4 || y > WORLD_HEIGHT_SAFE) {
+    if (x < 4 || x > WORLD_WIDTH - 4 || y < 4 || y > WORLD_HEIGHT - 24) {
       return { hit: false, x: lastX, y: lastY, dist: d };
     }
     if (terrain.isSolid(x, y)) {
@@ -229,8 +234,6 @@ export function resolveGrapple(terrain: TerrainGrid, originX: number, originY: n
   }
   return { hit: false, x: lastX, y: lastY, dist: range };
 }
-
-const WORLD_HEIGHT_SAFE = 720;
 
 export interface GrapplePhysicsState {
   anchorX: number;
@@ -295,6 +298,11 @@ export function stepCatPhysics(terrain: TerrainGrid, cat: PhysicsCat, dt: number
   const events: CatPhysicsEvent[] = [];
   if (!cat.alive) return events;
 
+  // Sensible velocity guard so powerful blast impulses stay stable.
+  const capped = clampCatVelocity(cat.vx, cat.vy);
+  cat.vx = capped.vx;
+  cat.vy = capped.vy;
+
   if (cat.grounded) {
     if (!catHasGround(terrain, cat.x, cat.y)) {
       cat.grounded = false;
@@ -325,7 +333,19 @@ export function stepCatPhysics(terrain: TerrainGrid, cat: PhysicsCat, dt: number
     cat.vy = Math.min(cat.vy + CAT_GRAVITY * dt, 980);
 
     if (Math.abs(cat.vx) > 0.01) {
-      moveCatHorizontal(terrain, cat, cat.vx * dt, false);
+      const impactVx = Math.abs(cat.vx);
+      const beforeX = cat.x;
+      const wantedDx = cat.vx * dt;
+      moveCatHorizontal(terrain, cat, wantedDx, false);
+      const movedDx = cat.x - beforeX;
+      if (impactVx > IMPACT_WALL_SPEED && Math.abs(movedDx) < Math.abs(wantedDx) * 0.35) {
+        // Slammed into a cliff/wall while airborne.
+        const dmg = Math.min(IMPACT_DAMAGE_MAX, Math.max(1, Math.round((impactVx - IMPACT_WALL_SPEED) / 16)));
+        cat.hp = Math.max(0, cat.hp - dmg);
+        const killed = cat.hp <= 0;
+        if (killed) cat.alive = false;
+        events.push({ type: 'impact', x: cat.x, y: cat.y, amount: dmg, killed });
+      }
       cat.vx *= Math.pow(0.985, dt * 60);
       if (Math.abs(cat.vx) < 0.5) cat.vx = 0;
     }
@@ -337,6 +357,7 @@ export function stepCatPhysics(terrain: TerrainGrid, cat: PhysicsCat, dt: number
       const ny = cat.y + dirY * stepLen;
       if (catCollides(terrain, cat.x, ny)) {
         if (dirY > 0) {
+          const impactVy = cat.vy;
           let lo = cat.y;
           let hi = ny;
           for (let i = 0; i < 5; i++) {
@@ -348,14 +369,22 @@ export function stepCatPhysics(terrain: TerrainGrid, cat: PhysicsCat, dt: number
           cat.grounded = true;
           cat.vy = 0;
           const fallDist = cat.y - cat.fallStartY;
+          let killedByFall = false;
           if (fallDist > FALL_DAMAGE_THRESHOLD) {
             const dmg = Math.min(FALL_DAMAGE_MAX, Math.max(1, Math.round((fallDist - FALL_DAMAGE_THRESHOLD) * FALL_DAMAGE_PER_PX)));
             cat.hp = Math.max(0, cat.hp - dmg);
-            const killed = cat.hp <= 0;
-            if (killed) cat.alive = false;
-            events.push({ type: 'fallDamage', x: cat.x, y: cat.y, amount: dmg, killed });
+            killedByFall = cat.hp <= 0;
+            if (killedByFall) cat.alive = false;
+            events.push({ type: 'fallDamage', x: cat.x, y: cat.y, amount: dmg, killed: killedByFall });
           } else if (fallDist > 24) {
             events.push({ type: 'land', x: cat.x, y: cat.y, amount: 0, killed: false });
+          }
+          if (!killedByFall && impactVy > IMPACT_LAND_SPEED) {
+            const impactDmg = Math.min(IMPACT_DAMAGE_MAX, Math.max(1, Math.round((impactVy - IMPACT_LAND_SPEED) / 12)));
+            cat.hp = Math.max(0, cat.hp - impactDmg);
+            const killed = cat.hp <= 0;
+            if (killed) cat.alive = false;
+            events.push({ type: 'impact', x: cat.x, y: cat.y, amount: impactDmg, killed });
           }
           cat.fallStartY = cat.y;
         } else {

@@ -356,103 +356,115 @@ interface EnvConfig {
   floats: Array<{ material: MaterialId; count: number }>;
   tunnel: boolean;
   cone: boolean;
+  mountainHeight: [number, number];
+  platforms: number;
 }
 
 const ENV_CONFIG: Record<ThemeId, EnvConfig> = {
   garden: {
-    base: 470,
-    amp: 66,
+    base: 760,
+    amp: 78,
     profiles: ['hills'],
-    gapCount: 0,
-    gapDepth: [0, 0],
+    gapCount: 2,
+    gapDepth: [195, 285],
     quantize: 0,
-    bridgePlan: [],
+    bridgePlan: ['wood', 'none'],
     layerTop: 1,
     layerSecond: 2,
     layerThird: 3,
     layerDeep: 3,
-    topDepth: 8,
-    secondDepth: 62,
-    thirdDepth: 128,
-    floats: [],
+    topDepth: 9,
+    secondDepth: 78,
+    thirdDepth: 160,
+    floats: [{ material: 1, count: 2 }],
     tunnel: true,
     cone: false,
+    mountainHeight: [170, 300],
+    platforms: 2,
   },
   junkyard: {
-    base: 486,
-    amp: 48,
+    base: 790,
+    amp: 62,
     profiles: ['islands'],
     gapCount: 2,
-    gapDepth: [235, 270],
+    gapDepth: [260, 330],
     quantize: 12,
     bridgePlan: ['metal', 'none'],
     layerTop: 1,
     layerSecond: 2,
     layerThird: 6,
     layerDeep: 3,
-    topDepth: 7,
-    secondDepth: 54,
-    thirdDepth: 112,
-    floats: [],
+    topDepth: 8,
+    secondDepth: 66,
+    thirdDepth: 140,
+    floats: [{ material: 6, count: 2 }],
     tunnel: true,
     cone: false,
+    mountainHeight: [150, 270],
+    platforms: 2,
   },
   arctic: {
-    base: 478,
-    amp: 58,
+    base: 775,
+    amp: 72,
     profiles: ['hills'],
     gapCount: 2,
-    gapDepth: [240, 275],
+    gapDepth: [270, 335],
     quantize: 0,
     bridgePlan: ['ice', 'ice'],
     layerTop: 4,
     layerSecond: 2,
     layerThird: 3,
     layerDeep: 3,
-    topDepth: 11,
-    secondDepth: 48,
-    thirdDepth: 120,
-    floats: [{ material: 4, count: 2 }],
+    topDepth: 12,
+    secondDepth: 62,
+    thirdDepth: 150,
+    floats: [{ material: 4, count: 3 }],
     tunnel: true,
     cone: false,
+    mountainHeight: [190, 320],
+    platforms: 2,
   },
   volcano: {
-    base: 492,
-    amp: 56,
+    base: 800,
+    amp: 66,
     profiles: ['islands'],
     gapCount: 2,
-    gapDepth: [245, 280],
+    gapDepth: [280, 345],
     quantize: 0,
     bridgePlan: ['rock', 'none'],
     layerTop: 1,
     layerSecond: 2,
     layerThird: 3,
     layerDeep: 3,
-    topDepth: 7,
-    secondDepth: 38,
-    thirdDepth: 78,
-    floats: [{ material: 3, count: 1 }],
+    topDepth: 8,
+    secondDepth: 48,
+    thirdDepth: 100,
+    floats: [{ material: 3, count: 2 }],
     tunnel: true,
     cone: true,
+    mountainHeight: [190, 310],
+    platforms: 2,
   },
   kitchen: {
-    base: 476,
-    amp: 44,
+    base: 785,
+    amp: 56,
     profiles: ['terraces'],
     gapCount: 2,
-    gapDepth: [240, 275],
-    quantize: 12,
+    gapDepth: [270, 335],
+    quantize: 16,
     bridgePlan: ['wood', 'wood'],
     layerTop: 1,
     layerSecond: 2,
     layerThird: 3,
     layerDeep: 3,
-    topDepth: 8,
-    secondDepth: 58,
-    thirdDepth: 118,
-    floats: [],
+    topDepth: 9,
+    secondDepth: 72,
+    thirdDepth: 150,
+    floats: [{ material: 5, count: 2 }],
     tunnel: false,
     cone: false,
+    mountainHeight: [130, 230],
+    platforms: 2,
   },
 };
 
@@ -467,160 +479,165 @@ export function generateMap(seed: number, theme: ThemeId): GeneratedMap {
   const rng = mulberry32(seed ^ 0x51f15eed);
   const profile: TerrainProfile = cfg.profiles[Math.floor(rng() * cfg.profiles.length)];
 
+  // ---- Primary terrain features: chasms/trenches + mountain massifs ----
   const gaps: Gap[] = [];
-  if (cfg.gapCount === 2) {
-    gaps.push({ x: 0.33 * W + randRange(rng, -6, 6), half: randRange(rng, 40, 46), depth: randRange(rng, cfg.gapDepth[0], cfg.gapDepth[1]) });
-    gaps.push({ x: 0.67 * W + randRange(rng, -6, 6), half: randRange(rng, 40, 46), depth: randRange(rng, cfg.gapDepth[0], cfg.gapDepth[1]) });
-  }
-  // Garden: a non-lethal central valley spanned by the wooden root bridge.
   if (theme === 'garden') {
-    gaps.push({ x: 0.5 * W + randRange(rng, -16, 16), half: 50, depth: 90 });
+    // Non-lethal central valley spanned by a wooden root bridge, plus one dangerous side chasm.
+    gaps.push({ x: 0.5 * W + randRange(rng, -45, 45), half: randRange(rng, 86, 112), depth: randRange(rng, 160, 215) });
+    gaps.push({ x: 0.2 * W + randRange(rng, -70, 70), half: randRange(rng, 58, 80), depth: randRange(rng, 260, 330) });
+  } else {
+    const centers = [0.31, 0.69];
+    for (let i = 0; i < cfg.gapCount && i < centers.length; i++) {
+      gaps.push({
+        x: centers[i] * W + randRange(rng, -60, 60),
+        half: randRange(rng, 70, 102),
+        depth: randRange(rng, cfg.gapDepth[0], cfg.gapDepth[1]),
+      });
+    }
+  }
+
+  interface Peak {
+    x: number;
+    height: number;
+    width: number;
+  }
+  const peaks: Peak[] = [];
+  if (cfg.cone) {
+    peaks.push({ x: 0.52 * W + randRange(rng, -110, 110), height: randRange(rng, 240, 310), width: randRange(rng, 240, 340) });
+  }
+  const peakSlots = shuffle(rng, [0.14, 0.37, 0.66, 0.87]);
+  const peakCount = cfg.cone ? 2 : 3;
+  for (let i = 0; i < peakCount; i++) {
+    peaks.push({
+      x: peakSlots[i] * W + randRange(rng, -80, 80),
+      height: randRange(rng, cfg.mountainHeight[0], cfg.mountainHeight[1]),
+      width: randRange(rng, 150, 270),
+    });
   }
 
   const seedB = (seed ^ 0x5bd1e995) >>> 0;
+  const seedC = (seed ^ 0x27d4eb2f) >>> 0;
   const surface = new Int16Array(W);
   for (let x = 0; x < W; x++) {
     let s =
       cfg.base +
-      cfg.amp * valueNoise1D(seed, x * 0.0042) +
-      18 * valueNoise1D(seedB, x * 0.011 + 31) +
-      4 * valueNoise1D(seed ^ 0x27d4eb2f, x * 0.022 + 7);
+      cfg.amp * valueNoise1D(seed, x * 0.0018) +
+      cfg.amp * 0.44 * valueNoise1D(seedB, x * 0.0048 + 31) +
+      13 * valueNoise1D(seedC, x * 0.013 + 7);
     for (const gap of gaps) {
       const dx = Math.abs(x - gap.x);
-      const q = clamp((gap.half * 1.6 - dx) / (gap.half * 0.6), 0, 1);
+      const q = clamp((gap.half * 1.68 - dx) / (gap.half * 0.68), 0, 1);
       const smooth = q * q * (3 - 2 * q);
       s += gap.depth * smooth;
     }
-    if (cfg.cone) {
-      const cx = W * 0.5 + valueNoise1D(seed ^ 0x77aa, 3) * 30;
-      const cone = 54 * Math.exp(-Math.pow((x - cx) / 260, 2));
-      s -= cone;
+    for (const peak of peaks) {
+      const dx = (x - peak.x) / peak.width;
+      s -= peak.height * Math.exp(-dx * dx);
     }
-    s = clamp(s, 132, 700);
+    s = clamp(s, 100, H - 12);
     if (cfg.quantize > 0) {
-      const q = cfg.quantize;
-      s = Math.round(s / q) * q;
-      // Smooth terraces slightly so cliffs remain jumpable
-      s = clamp(s, 132, 700);
+      s = Math.round(s / cfg.quantize) * cfg.quantize;
+      s = clamp(s, 100, H - 12);
     }
     surface[x] = Math.round(s);
   }
 
-  // Gentle smoothing for non-quantized envs near quantized cliffs edges to avoid 1px spikes
-  if (cfg.quantize > 0) {
-    for (let pass = 0; pass < 1; pass++) {
-      const copy = new Int16Array(surface);
-      for (let x = 1; x < W - 1; x++) {
-        // keep hard plateau edges; no smoothing needed
-      }
-      void copy;
-    }
-  }
-
   const grid = new TerrainGrid(W, H, new Uint8Array(W * H), new Uint8Array(W * H), new Uint8Array(W * H));
-  grid.data.fill(0);
-  grid.materials.fill(0);
-  grid.collapsible.fill(0);
-
-  // Fill base ground
-  for (let x = 0; x < W; x++) {
-    const top = surface[x];
-    const rowTop = top * W;
-    for (let y = top; y < H; y++) grid.data[y * W + x] = 1;
-    void rowTop;
-  }
-
-  // Material layering based on depth below the base surface
+  // Fill base ground and material layers together for speed on the large world.
+  const matSalt = (seed ^ 0x3c6ef372) >>> 0;
   for (let x = 0; x < W; x++) {
     const top = surface[x];
     for (let y = top; y < H; y++) {
-      const depth = y - top + 1;
       const idx = y * W + x;
+      grid.data[idx] = 1;
+      const depth = y - top + 1;
       let mat: number;
       if (depth <= cfg.topDepth) mat = cfg.layerTop;
       else if (depth <= cfg.secondDepth) mat = cfg.layerSecond;
       else if (depth <= cfg.thirdDepth) mat = cfg.layerThird;
       else mat = cfg.layerDeep;
-      // Rock pockets / strata variation
-      const h = hash01(x, y, seed ^ 0x3c6ef372);
-      if (depth > 26 && depth <= cfg.secondDepth + 12 && h > 0.86) mat = 3;
-      if (theme === 'volcano' && depth > 12 && h > 0.8) mat = 3;
-      if (theme === 'junkyard' && depth > 20 && h > 0.93) mat = 6;
-      if (theme === 'kitchen' && depth > 30 && h > 0.9) mat = 4;
+      let hsh = (Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ matSalt) >>> 0;
+      hsh = Math.imul(hsh ^ (hsh >>> 13), 1274126177) >>> 0;
+      const h = ((hsh ^ (hsh >>> 16)) >>> 0) / 4294967296;
+      if (depth > 30 && depth <= cfg.secondDepth + 14 && h > 0.87) mat = 3;
+      if (theme === 'volcano' && depth > 14 && h > 0.8) mat = 3;
+      if (theme === 'junkyard' && depth > 24 && h > 0.93) mat = 6;
+      if (theme === 'kitchen' && depth > 34 && h > 0.9) mat = 4;
       grid.materials[idx] = mat;
     }
   }
 
-  const surfaceAt = (x: number): number => surface[clamp(Math.floor(x), 0, W - 1)];
-
-  // ---- Caves / tunnels through hills ----
+  // ---- Caves, tunnels, pockets and vertical shafts ----
   if (cfg.tunnel) {
     carveHillTunnel(grid, surface, rng, theme);
   }
 
-  // ---- Collapsible bridges over gaps / valleys ----
-  const addBridges = (): void => {
-    // Garden root bridge across the central valley
-    if (theme === 'garden' && gaps.length > 0) {
-      const g = gaps[0];
-      addBridge(grid, surface, g.x - g.half * 1.6 - 4, g.x + g.half * 1.6 + 4, 12, 5, 14);
-    }
-    if (cfg.bridgePlan.length > 0 && gaps.length >= 2) {
-      gaps.slice(0, 2).forEach((g, i) => {
-        const plan = cfg.bridgePlan[i];
-        if (plan === 'none') return;
-        const material = plan === 'wood' ? 5 : plan === 'metal' ? 6 : plan === 'ice' ? 4 : 3;
-        const thickness = plan === 'metal' ? 9 : plan === 'rock' ? 12 : 10;
-        const arch = plan === 'wood' ? 10 : plan === 'rock' ? 16 : 8;
-        addBridge(grid, surface, g.x - g.half * 1.6 - 4, g.x + g.half * 1.6 + 4, thickness, material, arch);
-      });
-    }
-  };
-  addBridges();
+  // ---- Collapsible bridges across chasms / valleys ----
+  const bridgeMat = (plan: 'none' | 'wood' | 'metal' | 'ice' | 'rock', fallback: number): number =>
+    plan === 'wood' ? 5 : plan === 'metal' ? 6 : plan === 'ice' ? 4 : plan === 'rock' ? 3 : fallback;
+  gaps.slice(0, 2).forEach((g, i) => {
+    const plan = cfg.bridgePlan[i] ?? 'none';
+    if (plan === 'none') return;
+    const material = bridgeMat(plan, theme === 'garden' ? 5 : 3);
+    const thickness = plan === 'metal' ? 10 : plan === 'rock' ? 13 : 11;
+    const arch = plan === 'wood' ? 16 : plan === 'rock' ? 24 : 12;
+    addBridge(grid, surface, g.x - g.half * 1.66 - 8, g.x + g.half * 1.66 + 8, thickness, material, arch);
+  });
 
-  // ---- Small anchored platforms (collapsible) cantilevered over gaps/valleys ----
-  const addBankPlatforms = (): void => {
-    const gapCenters: Array<{ leftAnchor: number; rightAnchor: number }> = [];
-    if (theme === 'garden' && gaps.length > 0) {
-      const g = gaps[0];
-      gapCenters.push({ rightAnchor: g.x + g.half * 1.6 + 8, leftAnchor: g.x - g.half * 1.6 - 8 });
-    }
-    if (cfg.gapCount === 2 && gaps.length >= 2) {
-      gaps.slice(0, 2).forEach((g) => {
-        gapCenters.push({ rightAnchor: g.x + g.half * 1.6 + 8, leftAnchor: g.x - g.half * 1.6 - 8 });
-      });
-    }
-    if (gapCenters.length === 0) return;
-    const matFor = (): number => (theme === 'junkyard' ? 6 : theme === 'arctic' ? 4 : theme === 'kitchen' ? 5 : theme === 'volcano' ? 3 : 5);
-    // Platform over the first gap, anchored to its right bank extending left (or left bank extending right on garden).
-    const first = gapCenters[0];
-    addBankPlatform(grid, surface, Math.round(first.rightAnchor), -1, matFor(), 58, 42);
-    if (gapCenters.length > 1) {
-      const second = gapCenters[1];
-      addBankPlatform(grid, surface, Math.round(second.leftAnchor), 1, matFor(), 58, 42);
-    }
-  };
-  addBankPlatforms();
+  // ---- Cantilevered bank platforms over the gaps ----
+  const themeMat = (): number => (theme === 'junkyard' ? 6 : theme === 'arctic' ? 4 : theme === 'kitchen' ? 5 : theme === 'volcano' ? 3 : 5);
+  gaps.slice(0, 2).forEach((g, i) => {
+    const dir: -1 | 1 = i % 2 === 0 ? -1 : 1;
+    const anchorX = Math.round(i % 2 === 0 ? g.x + g.half * 1.66 + 12 : g.x - g.half * 1.66 - 12);
+    addBankPlatform(grid, surface, anchorX, dir, themeMat(), 76 + (i % 2) * 18, 44 + (i % 3) * 10);
+  });
 
-  // ---- Floating islands (stable, not collapsible) ----
+  // ---- Elevated tower platforms (collapsible) with support columns ----
+  const platformSlots = shuffle(rng, [0.15, 0.28, 0.42, 0.58, 0.73, 0.86]);
+  let builtPlatforms = 0;
+  for (const frac of platformSlots) {
+    if (builtPlatforms >= cfg.platforms) break;
+    const cx = Math.round(frac * W + randRange(rng, -50, 50));
+    const halfW = Math.round(randRange(rng, 42, 62));
+    if (cx - halfW < 40 || cx + halfW > W - 40) continue;
+    // Skip chasms/low ground.
+    const centerSurf = surface[clamp(cx, 0, W - 1)];
+    if (centerSurf > WATER_Y - 110 || centerSurf < 320) continue;
+    if (gaps.some((g) => Math.abs(cx - g.x) < g.half * 1.9 + halfW)) continue;
+    const lift = Math.round(randRange(rng, 76, 132));
+    if (addTowerPlatform(grid, surface, cx, halfW, lift, themeMat())) builtPlatforms++;
+  }
+
+  // ---- Floating islands / shelves (stable, non-collapsible) ----
   if (cfg.floats.length > 0) {
-    const centers = shuffle(rng, [330, 640, 950]);
+    const centers = shuffle(rng, [0.16, 0.37, 0.6, 0.84]);
     let count = 0;
     for (const f of cfg.floats) {
       for (let i = 0; i < f.count; i++) {
-        const cx = centers[count % centers.length] + randRange(rng, -36, 36);
-        const cy = randRange(rng, 236, 312);
-        const rx = randRange(rng, 58, 88);
-        const ry = randRange(rng, 14, 20);
+        const cx = centers[count % centers.length] * W + randRange(rng, -70, 70);
+        const cy = randRange(rng, 240, 470);
+        const rx = randRange(rng, 76, 132);
+        const ry = randRange(rng, 16, 25);
+        const slot = count % 4;
+        // Avoid planting a floating island inside a mountain peak.
+        const localTop = surface[clamp(Math.round(cx), 0, W - 1)];
+        if (cy + ry > localTop - 80) {
+          count++;
+          void slot;
+          continue;
+        }
         grid.fillEllipse(cx, cy, rx, ry, true, f.material, false);
-        grid.fillEllipse(cx - rx * 0.28, cy + ry + 4, 8, 6, true, f.material, false);
-        grid.fillEllipse(cx + rx * 0.32, cy + ry + 6, 7, 5, true, f.material, false);
+        grid.fillEllipse(cx - rx * 0.28, cy + ry + 5, 12, 8, true, f.material, false);
+        grid.fillEllipse(cx + rx * 0.3, cy + ry + 8, 10, 6, true, f.material, false);
+        // Small rock outcrops on top for cover / silhouette variety.
+        grid.fillEllipse(cx - rx * 0.35, cy - ry + 2, 11, 8, true, Math.max(2, f.material === 1 ? 2 : f.material), false);
+        grid.fillEllipse(cx + rx * 0.38, cy - ry + 3, 9, 6, true, Math.max(2, f.material === 1 ? 2 : f.material), false);
         count++;
       }
     }
   }
 
-  // Design surface for spawns/decorations (gaps marked invalid when submerged)
+  // Design surface for decorations/props (submerged designed gaps marked invalid)
   const mainSurface = new Int16Array(W);
   for (let x = 0; x < W; x++) {
     mainSurface[x] = surface[x] <= WATER_Y - 26 ? surface[x] : -1;
@@ -673,57 +690,71 @@ function carveAirCircle(terrain: TerrainGrid, cx: number, cy: number, r: number)
 
 function carveHillTunnel(terrain: TerrainGrid, surface: Int16Array, rng: ReturnType<typeof mulberry32>, theme: ThemeId): void {
   const W = terrain.width;
-  const radius = theme === 'arctic' ? 17 : theme === 'volcano' ? 19 : 17;
-  // Tunnel mouths stay in the map-edge safe zones, clear of every possible spawn cluster band.
-  const candidates = shuffle(rng, [98, 1182]);
-  let carvedTunnel = false;
-  for (const cx of candidates) {
-    const x0 = Math.round(cx - 78);
-    const x1 = Math.round(cx + 78);
-    if (x0 < 12 || x1 > W - 12) continue;
+  const radius = theme === 'arctic' || theme === 'volcano' ? 20 : 18;
+
+  // Horizontal tunnels through mountain massifs, opening on both slopes.
+  const tunnelSlots = shuffle(rng, [0.14, 0.34, 0.66, 0.86]);
+  let tunnels = 0;
+  for (const frac of tunnelSlots) {
+    if (tunnels >= 2) break;
+    const cx = Math.round(frac * W + randRange(rng, -60, 60));
+    const halfSpan = Math.round(randRange(rng, 95, 155));
+    const x0 = Math.round(cx - halfSpan);
+    const x1 = Math.round(cx + halfSpan);
+    if (x0 < 24 || x1 > W - 24) continue;
     let peak = 9999;
     for (let x = x0; x <= x1; x++) peak = Math.min(peak, surface[x]);
     const avgSide = (surface[x0] + surface[x1]) / 2;
-    if (avgSide - peak < 34) continue;
-    const y0 = surface[x0] + 6;
-    const y1 = surface[x1] + 6;
-    const yMid = peak + radius + 22;
-    let blocked = false;
-    for (let x = x0; x <= x1; x += 6) {
+    if (avgSide - peak < 42) continue;
+    if (surface[x0] > WATER_Y - 60 || surface[x1] > WATER_Y - 60) continue;
+    const y0 = surface[x0] + 8;
+    const y1 = surface[x1] + 8;
+    const yMid = peak + radius + 38;
+    if (yMid + radius > WATER_Y - 30) continue;
+    const curveY = (x: number): number => {
       const t = (x - x0) / (x1 - x0);
-      const y = (1 - t) * (1 - t) * y0 + 2 * (1 - t) * t * yMid + t * t * y1;
-      if (x > x0 + 24 && x < x1 - 24 && y - radius < peak + 8) {
+      return (1 - t) * (1 - t) * y0 + 2 * (1 - t) * t * yMid + t * t * y1;
+    };
+    let blocked = false;
+    for (let x = Math.round(x0 + radius * 1.5); x <= Math.round(x1 - radius * 1.5); x += 8) {
+      const y = curveY(x);
+      if (y - radius < surface[x] + 10) {
         blocked = true;
         break;
       }
     }
     if (blocked) continue;
-    for (let x = x0; x <= x1; x += 3) {
-      const t = (x - x0) / (x1 - x0);
-      const y = (1 - t) * (1 - t) * y0 + 2 * (1 - t) * t * yMid + t * t * y1;
-      carveAirCircle(terrain, x, y, radius);
-    }
+    for (let x = x0; x <= x1; x += 3) carveAirCircle(terrain, x, curveY(x), radius);
     carveAirCircle(terrain, x0, y0, radius + 3);
     carveAirCircle(terrain, x1, y1, radius + 3);
-    carvedTunnel = true;
-    break;
+    tunnels++;
   }
-  void carvedTunnel;
 
-  // Enclosed underground cave pockets (never touch the designed surface or spawn pads).
-  const pockets = shuffle(rng, [360, 640, 920]);
-  let placed = 0;
-  for (const cx of pockets) {
-    if (placed >= 2) break;
+  // Underground cave pockets + a few vertical shafts opening to the surface.
+  const caveSlots = shuffle(rng, [0.12, 0.3, 0.52, 0.72, 0.88]);
+  let pockets = 0;
+  let shafts = 0;
+  for (const frac of caveSlots) {
+    if (pockets >= 3) break;
+    const cx = Math.round(frac * W + randRange(rng, -68, 68));
+    if (cx < 90 || cx > W - 90) continue;
     const top = surface[cx];
-    if (top > 600) continue;
-    const cy = top + 72;
-    const rx = 42 + randRange(rng, 0, 14);
-    const ry = 15 + randRange(rng, 0, 5);
-    if (cy - ry < top + 30) continue;
-    if (terrain.get(cx, cy) !== 1 || terrain.get(cx, top + 28) !== 1) continue;
+    if (top > WATER_Y - 150 || top < 220) continue;
+    const rx = Math.round(randRange(rng, 56, 96));
+    const ry = Math.round(randRange(rng, 23, 35));
+    const cy = Math.round(top + randRange(rng, 88, 155));
+    if (cy - ry < top + 44 || cy + ry > WATER_Y - 24) continue;
+    if (terrain.get(cx, cy) !== 1 || terrain.get(cx, top + 32) !== 1) continue;
     carveAirEllipse(terrain, cx, cy, rx, ry);
-    placed++;
+    pockets++;
+    if (shafts < 1) {
+      const sx = Math.round(clamp(cx + randRange(rng, -rx * 0.35, rx * 0.35), 30, W - 30));
+      if (terrain.get(sx, surface[sx]) === 1) {
+        const shaftR = 8;
+        for (let y = surface[sx] - 2; y <= cy - shaftR; y += 4) carveAirCircle(terrain, sx, y, shaftR);
+        shafts++;
+      }
+    }
   }
 }
 
@@ -734,14 +765,17 @@ function addBridge(terrain: TerrainGrid, surface: Int16Array, x0: number, x1: nu
   if (sx1 - sx0 < 30) return;
   const yLeft = surface[sx0];
   const yRight = surface[sx1];
-  const baseY = Math.min(yLeft, yRight) - 3;
+  if (yLeft > WATER_Y - 30 || yRight > WATER_Y - 30) return;
   for (let x = sx0; x <= sx1; x++) {
     const t = (x - sx0) / (sx1 - sx0);
+    const baseY = yLeft * (1 - t) + yRight * t - 3;
     const arch = archHeight * Math.sin(Math.PI * t);
     const yTop = Math.round(baseY - arch);
     for (let dy = 0; dy < thickness; dy++) {
       const py = yTop + dy;
       if (py < 0 || py >= terrain.height - 1) continue;
+      // Preserve native ground pixels at the bridge anchors; only constructed spans are collapsible.
+      if (terrain.get(x, py) === 1) continue;
       terrain.set(x, py, true, material, true);
     }
   }
@@ -751,13 +785,14 @@ function addBankPlatform(terrain: TerrainGrid, surface: Int16Array, anchorX: num
   const W = terrain.width;
   const ax = Math.round(clamp(anchorX, 16, W - 17));
   const surf = surface[ax];
-  if (surf >= 660 || surf < 140) return;
+  if (surf >= WATER_Y - 20 || surf < 150) return;
   const baseY = surf - lift;
   if (baseY < 60) return;
   const sx0 = dir === -1 ? Math.max(4, ax - width) : ax;
   const sx1 = dir === -1 ? ax : Math.min(W - 5, ax + width);
   for (let x = sx0; x <= sx1; x++) {
     for (let dy = 0; dy < 8; dy++) {
+      if (terrain.get(x, baseY + dy) === 1) continue;
       terrain.set(x, baseY + dy, true, material, true);
     }
   }
@@ -769,6 +804,53 @@ function addBankPlatform(terrain: TerrainGrid, surface: Int16Array, anchorX: num
       terrain.set(x, y, true, material, true);
     }
   }
+}
+
+/** Builds a raised collapsible platform on two support columns that reach real ground. */
+function addTowerPlatform(
+  terrain: TerrainGrid,
+  surface: Int16Array,
+  cx: number,
+  halfW: number,
+  lift: number,
+  material: number,
+): boolean {
+  const W = terrain.width;
+  const sx0 = Math.max(12, cx - halfW);
+  const sx1 = Math.min(W - 13, cx + halfW);
+  if (sx1 - sx0 < 40) return false;
+  const surf = surface[clamp(cx, 0, W - 1)];
+  const top = surf - lift;
+  if (top < 90 || top >= WATER_Y - 40) return false;
+  // The span and support columns must not be buried in existing terrain.
+  for (let x = sx0; x <= sx1; x++) {
+    for (let dy = 0; dy < 8; dy++) {
+      if (terrain.get(x, top + dy) === 1) return false;
+    }
+  }
+  const posts = [sx0 + 3, sx1 - 3];
+  const groundYs: number[] = [];
+  for (const px of posts) {
+    let gy = -1;
+    for (let y = top + 8; y < WATER_Y - 2; y++) {
+      if (terrain.get(px, y) === 1) {
+        gy = y;
+        break;
+      }
+    }
+    if (gy < 0) return false;
+    groundYs.push(gy);
+  }
+  for (let x = sx0; x <= sx1; x++) {
+    for (let dy = 0; dy < 8; dy++) terrain.set(x, top + dy, true, material, true);
+  }
+  for (let p = 0; p < posts.length; p++) {
+    const px = posts[p];
+    for (let y = top + 8; y < groundYs[p]; y++) {
+      if (terrain.get(px, y) === 0) terrain.set(px, y, true, material, true);
+    }
+  }
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -794,107 +876,202 @@ function footprintBlocked(terrain: TerrainGrid, x: number, y: number): boolean {
   return false;
 }
 
-export function computeSpawns(terrain: TerrainGrid, teamCount: number, _seed = 0): SpawnSlot[][] {
+/** Validates a real, stable, open-sky standing location around a top solid pixel. */
+function makeSpawnSlotAt(terrain: TerrainGrid, x: number, topSolidY: number): SpawnSlot | null {
   const W = terrain.width;
-  const teams = clamp(Math.floor(teamCount), 1, 4);
-  const centerTable: Record<number, number[]> = {
-    1: [W / 2],
-    2: [272, 1008],
-    3: [272, 640, 1008],
-    4: [272, 577, 703, 1008],
-  };
-  const centers = centerTable[teams] ?? centerTable[2];
-  const result: SpawnSlot[][] = [];
-  const allPlaced: SpawnSlot[] = [];
-
-  for (let t = 0; t < teams; t++) {
-    const center = centers[t];
-    const facing = center < W / 2 ? 1 : -1;
-    const slots = findTeamCluster(terrain, center, facing, allPlaced);
-    result.push(slots);
-    allPlaced.push(...slots);
-  }
-  return result;
-}
-
-function validSlot(terrain: TerrainGrid, x: number, facing: number): SpawnSlot | null {
-  const W = terrain.width;
-  if (x < 24 || x > W - 24) return null;
+  if (x < 64 || x > W - 64) return null;
   const left = Math.floor(x - 8 + 0.001);
   const right = Math.floor(x + 8 - 0.001);
-  let highestSurface = Infinity;
-  let lowestSurface = -Infinity;
+  const tops: number[] = [];
+  let highest = Infinity;
+  let lowest = -Infinity;
   for (let px = left; px <= right; px++) {
-    const top = terrainSurfaceY(terrain, px);
-    if (top < 60 || top > WATER_Y - 34) return null;
-    if (terrain.get(px, top) !== 1) return null;
-    if (top < highestSurface) highestSurface = top;
-    if (top > lowestSurface) lowestSurface = top;
-  }
-  if (lowestSurface - highestSurface > 22) return null;
-  if (footprintBlocked(terrain, x, highestSurface)) return null;
-  return { x, y: highestSurface, facing };
-}
-
-function farEnough(slots: SpawnSlot[], existing: SpawnSlot[], minGap: number): boolean {
-  for (const s of slots) {
-    for (const o of existing) {
-      if (Math.abs(s.x - o.x) < minGap) return false;
-    }
-  }
-  return true;
-}
-
-function findTeamCluster(terrain: TerrainGrid, center: number, facing: number, existing: SpawnSlot[]): SpawnSlot[] {
-  const spacingOptions = [48, 42, 36, 30];
-  const gapOptions = [28, 22];
-  for (const gap of gapOptions) {
-    for (const spacing of spacingOptions) {
-      for (let d = 0; d <= 520; d += 6) {
-        const anchors = d === 0 ? [center] : [center + d, center - d];
-        for (const rawAnchor of anchors) {
-          const anchor = Math.round(rawAnchor);
-          const candidateXs = [anchor - spacing, anchor, anchor + spacing];
-          const slots: SpawnSlot[] = [];
-          let ok = true;
-          for (const x of candidateXs) {
-            const slot = validSlot(terrain, x, facing);
-            if (!slot) {
-              ok = false;
-              break;
-            }
-            slots.push(slot);
-          }
-          if (!ok) continue;
-          if (!farEnough(slots, existing, gap)) continue;
-          return slots;
-        }
+    let colTop = -1;
+    for (let py = Math.max(0, topSolidY - 34); py <= Math.min(terrain.height - 1, topSolidY + 34); py++) {
+      if (terrain.get(px, py) === 1) {
+        colTop = py;
+        break;
       }
     }
+    if (colTop < 0) return null;
+    // Never spawn on bridges/platforms/other constructed collapsible terrain.
+    if (terrain.collapsible[colTop * W + px] === 1) return null;
+    tops.push(colTop);
+    if (colTop < highest) highest = colTop;
+    if (colTop > lowest) lowest = colTop;
+  }
+  if (lowest - highest > 24) return null;
+  const y = highest;
+  if (y < 120 || y > WATER_Y - 70) return null;
+  // Must have a solid foothold somewhere under the footprint on the standing row.
+  let solidOnRow = 0;
+  for (let px = left; px <= right; px++) {
+    if (terrain.get(px, y) === 1 && terrain.collapsible[y * W + px] === 0) solidOnRow++;
+  }
+  if (solidOnRow < 1) return null;
+  if (footprintBlocked(terrain, x, y)) return null;
+  // Open-sky clearance rejects caves, under overhangs and narrow shaft bottoms.
+  const clearTop = Math.max(0, y - 24 - 96);
+  for (let px = left; px <= right; px++) {
+    for (let py = clearTop; py < y - 24; py++) {
+      if (terrain.get(px, py) === 1) return null;
+    }
+  }
+  return { x, y, facing: x < W / 2 ? 1 : -1 };
+}
+
+export function collectSpawnCandidates(terrain: TerrainGrid): SpawnSlot[] {
+  const out: SpawnSlot[] = [];
+  const W = terrain.width;
+  const maxY = Math.min(terrain.height - 1, WATER_Y - 70);
+  for (let x = 64; x <= W - 64; x += 10) {
+    let y = 40;
+    while (y < maxY) {
+      while (y < maxY && terrain.get(x, y) === 0) y++;
+      if (y >= maxY) break;
+      const slot = makeSpawnSlotAt(terrain, x, y);
+      if (slot) out.push(slot);
+      while (y < maxY && terrain.get(x, y) === 1) y++;
+    }
+  }
+  return out;
+}
+
+/**
+ * V3 individual-cat spawn allocation: selects well-separated, topology-valid locations across the
+ * map (main ground, ridges, floating islands), then snake-drafts each x-third across teams so
+ * every team gets a spread of regions and elevations. Deterministic for (terrain, teamCount, seed).
+ */
+export function computeSpawns(terrain: TerrainGrid, teamCount: number, seed = 0): SpawnSlot[][] {
+  const teams = clamp(Math.floor(teamCount), 1, 4);
+  const needed = teams * CATS_PER_TEAM;
+  const rng = mulberry32((seed ^ 0x5eed5a17) >>> 0);
+  let pool = collectSpawnCandidates(terrain);
+  if (pool.length === 0) {
+    // Degenerate terrain fallback: scan main surface for any usable spot.
+    const W = terrain.width;
+    for (let x = 64; x <= W - 64; x += 40) {
+      const y = terrainSurfaceY(terrain, x);
+      if (y > 100 && y < WATER_Y - 60) pool.push({ x, y, facing: x < W / 2 ? 1 : -1 });
+    }
+  }
+  if (pool.length < needed) {
+    // Secondary fallback for tiny/custom test maps.
+    const W = terrain.width;
+    for (let x = 32; x <= W - 32 && pool.length < needed * 2; x += 24) {
+      const y = Math.min(WATER_Y - 80, 200 + Math.floor(x / 8) % 200);
+      if (terrain.get(x, y) === 1) pool.push({ x, y, facing: x < W / 2 ? 1 : -1 });
+    }
   }
 
-  // Last resort: place individually as close to center as possible.
-  const slots: SpawnSlot[] = [];
-  for (let k = 0; k < CATS_PER_TEAM; k++) {
-    let placed: SpawnSlot | null = null;
-    for (let d = 0; d <= 620 && !placed; d += 6) {
-      const xs = d === 0 ? [center + (k - 1) * 36] : [center + (k - 1) * 36 + d, center + (k - 1) * 36 - d];
-      for (const rawX of xs) {
-        const x = Math.round(clamp(rawX, 24, terrain.width - 24));
-        const slot = validSlot(terrain, x, facing);
-        if (slot && !slots.some((s) => Math.abs(s.x - slot.x) < 20)) {
-          placed = slot;
-          break;
+  const W = terrain.width;
+  const thirds: SpawnSlot[][] = [[], [], []];
+  const used = new Set<SpawnSlot>();
+  const allChosen: SpawnSlot[] = [];
+  const thirdOf = (x: number): number => Math.min(2, Math.max(0, Math.floor((x / W) * 3)));
+  const byThird: SpawnSlot[][] = [[], [], []];
+  for (const c of pool) byThird[thirdOf(c.x)].push(c);
+
+  const pickFarthest = (candidates: SpawnSlot[], count: number, existing: SpawnSlot[]): SpawnSlot[] => {
+    const picked: SpawnSlot[] = [];
+    if (candidates.length === 0 || count <= 0) return picked;
+    let firstIdx: number;
+    if (existing.length > 0) {
+      // Start each later third as far as possible from already-selected points so boundary
+      // candidates never stack up across third borders.
+      firstIdx = 0;
+      let best = -1;
+      for (let i = 0; i < candidates.length; i++) {
+        const c = candidates[i];
+        let minD = Infinity;
+        for (const s of existing) {
+          const d = Math.hypot(s.x - c.x, (s.y - c.y) * 1.3);
+          if (d < minD) minD = d;
+        }
+        if (minD > best) {
+          best = minD;
+          firstIdx = i;
         }
       }
+    } else {
+      firstIdx = Math.min(candidates.length - 1, Math.floor(rng() * candidates.length));
     }
-    if (!placed) {
-      placed = { x: Math.round(clamp(center + (k - 1) * 36, 24, terrain.width - 24)), y: 320, facing };
+    picked.push(candidates[firstIdx]);
+    const localUsed = new Set<number>([firstIdx]);
+    while (picked.length < count && picked.length < candidates.length) {
+      let bestIdx = -1;
+      let bestDist = -1;
+      const reference = existing.concat(picked);
+      for (let i = 0; i < candidates.length; i++) {
+        if (localUsed.has(i)) continue;
+        const c = candidates[i];
+        let minD = Infinity;
+        for (const s of reference) {
+          const d = Math.hypot(s.x - c.x, (s.y - c.y) * 1.3);
+          if (d < minD) minD = d;
+        }
+        const jitter = (mulberry32((seed ^ 0x9e3779b9 ^ (i * 2654435761)) >>> 0)() - 0.5) * 0.01;
+        const score = minD + jitter;
+        if (score > bestDist) {
+          bestDist = score;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx < 0) break;
+      localUsed.add(bestIdx);
+      picked.push(candidates[bestIdx]);
     }
-    slots.push(placed);
+    return picked;
+  };
+
+  // Select `teams` spread-out locations in each geographic map third so every team can receive
+  // one cat in the left, middle and right regions of the battlefield.
+  const fallbackPool = pool.slice().sort((a, b) => a.x - b.x || a.y - b.y);
+  for (let t = 0; t < 3; t++) {
+    const picked = pickFarthest(byThird[t], teams, allChosen);
+    for (const s of picked) {
+      thirds[t].push(s);
+      allChosen.push(s);
+      used.add(s);
+    }
+    // If a third is sparse (custom maps), backfill from remaining candidates closest to this third.
+    let guard = 0;
+    while (thirds[t].length < teams && guard < fallbackPool.length) {
+      const centerX = ((t + 0.5) / 3) * W;
+      const remaining = fallbackPool.filter((s) => !used.has(s));
+      if (remaining.length === 0) break;
+      remaining.sort((a, b) => Math.abs(a.x - centerX) - Math.abs(b.x - centerX) || a.y - b.y);
+      const pick = remaining[0];
+      thirds[t].push(pick);
+      allChosen.push(pick);
+      used.add(pick);
+      guard++;
+    }
+    // Degenerate fallback: synthesize a slot-like position if the map has almost no terrain.
+    while (thirds[t].length < teams) {
+      const x = Math.round(((t + 0.5) / 3) * W + (thirds[t].length - teams / 2) * 30);
+      thirds[t].push({ x: clamp(x, 32, W - 32), y: Math.min(WATER_Y - 80, 320), facing: x < W / 2 ? 1 : -1 });
+    }
   }
-  slots.sort((a, b) => a.x - b.x);
-  return slots;
+
+  const result: SpawnSlot[][] = Array.from({ length: teams }, () => []);
+  for (let wave = 0; wave < CATS_PER_TEAM; wave++) {
+    const slice = thirds[wave].slice(0, teams);
+    // Sort each geographic third by elevation (high first), then snake-draft across teams.
+    slice.sort((a, b) => a.y - b.y || a.x - b.x);
+    const teamOrder: number[] = [];
+    for (let p = 0; p < teams; p++) teamOrder.push(p);
+    if (wave === 1) teamOrder.reverse();
+    else if (wave === 2 && teams >= 4) {
+      const first = teamOrder.shift();
+      if (first !== undefined) teamOrder.push(first);
+    }
+    for (let i = 0; i < slice.length; i++) {
+      const teamIdx = teamOrder[i] ?? i;
+      result[teamIdx][wave] = { ...slice[i] };
+    }
+  }
+  return result;
 }
 
 export interface TerrainDecoration {
@@ -908,13 +1085,14 @@ export interface TerrainDecoration {
 export function computeDecorations(terrain: TerrainGrid, seed: number, theme: ThemeId): TerrainDecoration[] {
   const rng = mulberry32((seed ^ 0x7ea5e5) >>> 0);
   const out: TerrainDecoration[] = [];
-  const step = 62;
-  for (let x = 40; x < terrain.width - 40; x += step) {
-    const jitter = Math.floor(randRange(rng, -20, 20));
+  const step = 84;
+  for (let x = 48; x < terrain.width - 48; x += step) {
+    const jitter = Math.floor(randRange(rng, -26, 26));
     const px = x + jitter;
     const top = terrainSurfaceY(terrain, px);
-    if (top < 40 || top > WATER_Y - 24) continue;
-    // Do not bury decorations inside overhead structures
+    if (top < 60 || top > WATER_Y - 24) continue;
+    // Do not place decorations over carved openings or buried inside overhead structures.
+    if (terrain.get(px, top) !== 1) continue;
     if (terrain.isSolid(px, top - 2)) continue;
     const roll = rng();
     const r = rng();

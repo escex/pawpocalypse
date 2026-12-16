@@ -147,7 +147,7 @@ export interface RoundAdvanceMessage {
 }
 
 export interface CatEventMessage {
-  kind: 'fall' | 'water' | 'cloud' | 'fire';
+  kind: 'fall' | 'water' | 'cloud' | 'fire' | 'impact';
   catRef: string;
   amount: number;
   x: number;

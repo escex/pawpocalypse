@@ -1,5 +1,6 @@
 import {
   CAT_HEIGHT,
+  GRAPPLE_RANGE,
   HAZARD_TICK_SECONDS,
   MAX_CHAIN_BLASTS,
   POWER_MAX,
@@ -14,6 +15,7 @@ import {
 import { carveCircle, collapseUnsupported, type TerrainGrid } from './terrain';
 import { clamp, mulberry32, randRange, type Rng } from './rng';
 import { getMuzzle, stepCatPhysics } from './physics';
+import { clampCatVelocity, computeBlastImpulse, computeDirectImpulse } from './impulse';
 import { PROP_DEFS, HAZARD_DEFS, mineBlastSpec, propBlastSpec } from './props';
 import { clampFuseFor, getWeapon, isWeaponId, speedForPower, WEAPONS, type WeaponDef } from './weapons';
 import type {
@@ -377,19 +379,17 @@ function runCore(ctx: SimContext, s: SimState, initial: { main?: SimProjectile |
       cat.hp = Math.max(0, cat.hp - dmg);
       const killed = cat.hp <= 0;
       if (killed) cat.alive = false;
-      let nx: number;
-      let ny: number;
-      if (dist > 0.001) {
-        nx = dx / dist;
-        ny = dy / dist;
-      } else {
+      let fallbackDir: { x: number; y: number } | undefined;
+      if (dist <= 0.001) {
         const a = rng() * Math.PI * 2;
-        nx = Math.cos(a);
-        ny = Math.sin(a);
+        fallbackDir = { x: Math.cos(a), y: Math.sin(a) };
       }
-      const mag = spec.knockback * falloff;
-      cat.vx += nx * mag;
-      cat.vy += ny * mag - 75 * falloff;
+      const impulse = computeBlastImpulse({ spec, catX: cx, catY: cy, terrain, fallbackDir });
+      cat.vx += impulse.x;
+      cat.vy += impulse.y;
+      const capped = clampCatVelocity(cat.vx, cat.vy);
+      cat.vx = capped.vx;
+      cat.vy = capped.vy;
       cat.grounded = false;
       cat.fallStartY = Math.min(cat.fallStartY, cat.y);
       s.hits.push({ t, x: cx, y: cy, catRef: cat.ref, amount: dmg, kind: 'explosion', killed });
@@ -442,8 +442,12 @@ function runCore(ctx: SimContext, s: SimState, initial: { main?: SimProjectile |
     cat.hp = Math.max(0, cat.hp - dmg);
     const killed = cat.hp <= 0;
     if (killed) cat.alive = false;
-    cat.vx += nx * p.knockback;
-    cat.vy += ny * p.knockback - 120;
+    const impulse = computeDirectImpulse(p.knockback, nx, ny, p.weaponId);
+    cat.vx += impulse.x;
+    cat.vy += impulse.y;
+    const capped = clampCatVelocity(cat.vx, cat.vy);
+    cat.vx = capped.vx;
+    cat.vy = capped.vy;
     cat.grounded = false;
     cat.fallStartY = Math.min(cat.fallStartY, cat.y);
     const cx = cat.x;
@@ -1085,16 +1089,28 @@ function runCore(ctx: SimContext, s: SimState, initial: { main?: SimProjectile |
       if (!cat.alive) continue;
       const evs = stepCatPhysics(terrain, cat, SIM_DT);
       for (const ev of evs) {
-        if (ev.type === 'fallDamage') {
+        if (ev.type === 'fallDamage' || ev.type === 'impact') {
           s.hits.push({
             t: time,
             x: ev.x,
             y: ev.y - CAT_HEIGHT / 2,
             catRef: cat.ref,
             amount: ev.amount,
-            kind: 'fall',
+            kind: ev.type === 'impact' ? 'impact' : 'fall',
             killed: ev.killed,
           });
+          if (ev.killed && !s.ragdolls.some((r) => r.catRef === cat.ref)) {
+            s.ragdolls.push({
+              t: time,
+              catRef: cat.ref,
+              x: cat.x,
+              y: cat.y - CAT_HEIGHT / 2,
+              vx: cat.vx,
+              vy: cat.vy,
+              spin: (rng() * 2 - 1) * 9,
+              seed: Math.floor(rng() * 0x7fffffff) | 0,
+            });
+          }
         } else if (ev.type === 'water') {
           s.hits.push({
             t: time,
@@ -1399,7 +1415,7 @@ export function resolveGrappleRay(terrain: TerrainGrid, originX: number, originY
   const rad = (angleDeg * Math.PI) / 180;
   const dx = Math.cos(rad);
   const dy = -Math.sin(rad);
-  const maxRange = range ?? 380;
+  const maxRange = range ?? GRAPPLE_RANGE;
   let lx = originX;
   let ly = originY;
   for (let d = 4; d <= maxRange; d += 4) {
@@ -1425,7 +1441,7 @@ export function previewTrajectory(params: PreviewParams): Vec2[] {
     const dx = Math.cos(rad);
     const dy = -Math.sin(rad);
     const points: Vec2[] = [{ x: params.originX, y: params.originY }];
-    for (let d = 8; d <= 380; d += 8) {
+    for (let d = 8; d <= GRAPPLE_RANGE; d += 8) {
       const x = params.originX + dx * d;
       const y = params.originY + dy * d;
       points.push({ x, y });

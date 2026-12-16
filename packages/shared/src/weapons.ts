@@ -435,7 +435,7 @@ export const WEAPON_LIST: WeaponDef[] = [
     id: 'grapple',
     name: 'Yarn Grapple',
     shortName: 'GRAPPLE',
-    description: 'Fires a yarn line up to 380 px and yanks your cat to the anchor. Does not end your turn.',
+    description: 'Fires a yarn line up to 460 px and yanks your cat to the anchor. Does not end your turn.',
     category: 'advanced',
     unlockRound: 3,
     ammo: 2,
