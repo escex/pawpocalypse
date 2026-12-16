@@ -1,0 +1,17 @@
+# Render blueprint: single Node web service that serves the built game and hosts WebSockets.
+# Docs: see DEPLOYMENT.md. Rooms are held in memory, so keep this service at one instance.
+services:
+  - type: web
+    name: pawpocalypse
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: SERVE_WEB
+        value: "true"
+      - key: ALLOWED_ORIGINS
+        sync: false

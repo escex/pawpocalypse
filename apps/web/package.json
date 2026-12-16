@@ -1,0 +1,22 @@
+{
+  "name": "@pawpocalypse/web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@colyseus/schema": "^5.0.53",
+    "@colyseus/sdk": "^0.18.10",
+    "@pawpocalypse/shared": "*",
+    "phaser": "^4.3.0"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "vite": "^8.4.4"
+  }
+}
