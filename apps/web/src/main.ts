@@ -6,17 +6,23 @@ import {
   POWER_MAX,
   POWER_MIN,
   TEAM_COLORS,
-  THEMES,
+  WATER_Y,
   WEAPONS,
   WEAPON_IDS,
   WEAPON_LIST,
   WORLD_HEIGHT,
   WORLD_WIDTH,
   applyCarveOps,
+  applyCollapseRuns,
   clamp,
+  clampFuseFor,
+  defaultFuseFor,
   generateTerrain,
+  getNextUnlockRound,
   getTheme,
+  getWeaponsUnlockedAtRound,
   isWeaponId,
+  isWeaponUnlocked,
   normalizeAngle,
   sanitizeName,
   sanitizeSkins,
@@ -25,19 +31,24 @@ import {
   type AimPayload,
   type CarveOp,
   type CatEventMessage,
+  type CollapseRun,
+  type FirePayload,
   type GameOverMessage,
   type MatchStartMessage,
   type PlayerState,
   type RoomState,
+  type RoundAdvanceMessage,
   type ShotMessage,
   type TerrainGrid,
   type TerrainSyncMessage,
+  type TerrainUpdateMessage,
   type ThemeId,
-  type ToastMessage,
   type TurnStartMessage,
   type WeaponId,
 } from '@pawpocalypse/shared';
 import { SoundManager } from './audio';
+import { paintBackground } from './art/background';
+import { paintTerrain } from './art/terrain';
 import { drawCatToCanvas, drawWeaponIcon } from './art/textures';
 import { BattleScene } from './game/BattleScene';
 import { setBattleSession, type AimPreviewData, type GameSession } from './game/session';
@@ -52,14 +63,15 @@ interface LocalAim {
   weapon: WeaponId;
   targetX: number;
   targetY: number;
+  fuse: number;
 }
 
-const WEAPON_SHORT: Record<WeaponId, string> = {
-  zooka: 'ZOOKA',
-  yarn: 'YARN',
-  hairball: 'HAIRBALL',
-  laser: 'LASER',
-  catnip: 'CATNIP',
+const ENV_TAGS: Record<ThemeId, string[]> = {
+  garden: ['Rolling hills', 'Root bridge', 'Caves & tunnels'],
+  junkyard: ['Scrap islands', 'Metal bridges', 'Explosive barrels'],
+  arctic: ['Ice bridges', 'Slippery slopes', 'Ice shelves'],
+  volcano: ['Lava basin', 'Rock arch', 'Floating rock'],
+  kitchen: ['Tiered counters', 'Wood bridges', 'Sink gaps'],
 };
 
 function byId<T extends HTMLElement = HTMLElement>(id: string): T {
@@ -133,13 +145,13 @@ class App implements GameSession {
   private scene: BattleScene | null = null;
   private localTerrain: TerrainGrid | null = null;
   private terrainSeed = 0;
-  private terrainTheme: ThemeId = 'grassland';
+  private terrainTheme: ThemeId = 'garden';
   private terrainKey = '';
   private terrainAppliedKey = '';
   private lastTerrainRequest = 0;
 
   // Local aim & input
-  private localAim: LocalAim = { angleDeg: 45, power: 70, weapon: 'zooka', targetX: 640, targetY: 300 };
+  private localAim: LocalAim = { angleDeg: 45, power: 70, weapon: 'zooka', targetX: 640, targetY: 300, fuse: 2 };
   private localTurnKey = '';
   private keys = new Set<string>();
   private moveState = { left: false, right: false };
@@ -152,8 +164,10 @@ class App implements GameSession {
 
   // UI caches
   private lobbySig = '';
+  private lobbyPreviewKey = '';
   private lobbyTeamTimer: number | null = null;
   private weaponsSig = '';
+  private hazardsSig = '';
   private catSelectSig = '';
   private rosterSig = '';
   private portraitKey = '';
@@ -161,6 +175,8 @@ class App implements GameSession {
   private gameOverSoundKey = '';
   private bannerTimer: number | null = null;
   private bannerHideTimer: number | null = null;
+  private roundBannerTimer: number | null = null;
+  private roundBannerHideTimer: number | null = null;
   private toastCount = 0;
 
   // Character modal
@@ -182,10 +198,12 @@ class App implements GameSession {
       onToast: (msg) => this.showToast(msg.message, msg.kind),
       onShot: (msg) => this.handleShot(msg),
       onTerrainSync: (msg) => this.handleTerrainSync(msg),
+      onTerrainUpdate: (msg) => this.handleTerrainUpdate(msg),
       onTurnStart: (msg) => this.handleTurnStart(msg),
       onMatchStart: (msg) => this.handleMatchStart(msg),
       onGameOver: (msg) => this.handleGameOver(msg),
       onCatEvent: (msg) => this.handleCatEvent(msg),
+      onRoundAdvance: (msg) => this.handleRoundAdvance(msg),
       onDrop: () => this.handleDrop(),
       onReconnect: () => this.handleReconnect(),
       onLeave: (code, reason) => this.handleLeave(code, reason),
@@ -228,6 +246,7 @@ class App implements GameSession {
       targetX: eff.targetX,
       targetY: eff.targetY,
       wind: state.wind,
+      fuse: eff.fuse,
     };
   }
 
@@ -242,6 +261,7 @@ class App implements GameSession {
       weapon,
       targetX: player.targetX,
       targetY: player.targetY,
+      fuse: player.fuse ?? 2,
     };
   }
 
@@ -652,12 +672,16 @@ class App implements GameSession {
     this.firePending = false;
     this.skipPending = false;
     this.lobbySig = '';
+    this.lobbyPreviewKey = '';
     this.weaponsSig = '';
+    this.hazardsSig = '';
     this.catSelectSig = '';
     this.rosterSig = '';
     this.gameOverSig = '';
     this.gameOverSoundKey = '';
     this.hideGameOverlay();
+    this.hideBanner();
+    this.hideRoundBanner();
     byId('reconnect-overlay').classList.add('hidden');
     this.clearUrlRoom();
     this.setScreen('menu');
@@ -716,9 +740,21 @@ class App implements GameSession {
     this.scene?.handleCatEvent(msg);
   }
 
+  private handleRoundAdvance(msg: RoundAdvanceMessage): void {
+    if (this.screen !== 'game') return;
+    this.weaponsSig = '';
+    if ((msg.unlocked ?? []).length > 0) {
+      this.showRoundBanner(msg);
+      this.sound.roundUp();
+    }
+    this.refreshHudNow();
+  }
+
   private handleMatchStart(msg: MatchStartMessage): void {
     this.clearActionSafety();
-    this.buildTerrain(msg.seed, msg.theme, []);
+    this.terrainKey = '';
+    this.terrainAppliedKey = '';
+    this.buildTerrain(msg.seed, getTheme(msg.theme).id, []);
     this.localTurnKey = '';
     this.firePending = false;
     this.skipPending = false;
@@ -727,13 +763,23 @@ class App implements GameSession {
     this.gameOverSoundKey = '';
     this.hideGameOverlay();
     this.hideBanner();
+    this.hideRoundBanner();
+    this.weaponsSig = '';
+    this.hazardsSig = '';
     if (this.screen === 'game') this.applyTerrainNow();
   }
 
   private handleTerrainSync(msg: TerrainSyncMessage): void {
-    const theme: ThemeId = msg.theme === 'desert' || msg.theme === 'snow' || msg.theme === 'grassland' ? msg.theme : 'grassland';
-    this.buildTerrain(msg.seed, theme, msg.carves);
+    const theme = getTheme(msg.theme).id;
+    this.buildTerrain(msg.seed, theme, msg.carves ?? [], msg.collapses ?? []);
     if (this.screen === 'game') this.applyTerrainNow();
+  }
+
+  private handleTerrainUpdate(msg: TerrainUpdateMessage): void {
+    if (!this.localTerrain) return;
+    if (msg.carves && msg.carves.length > 0) applyCarveOps(this.localTerrain, msg.carves);
+    if (msg.collapses && msg.collapses.length > 0) applyCollapseRuns(this.localTerrain, msg.collapses);
+    this.scene?.refreshTerrain();
   }
 
   private clearActionSafety(): void {
@@ -743,7 +789,7 @@ class App implements GameSession {
     }
   }
 
-  private armActionSafety(): void {
+  private armActionSafety(ms = 1100): void {
     this.clearActionSafety();
     this.actionSafetyTimer = window.setTimeout(() => {
       this.actionSafetyTimer = null;
@@ -753,7 +799,7 @@ class App implements GameSession {
         this.skipPending = false;
         this.refreshHudNow();
       }
-    }, 1100);
+    }, ms);
   }
 
   private handleTurnStart(msg: TurnStartMessage): void {
@@ -789,10 +835,12 @@ class App implements GameSession {
     this.terrainKey = '';
     this.terrainAppliedKey = '';
     this.lobbySig = '';
+    this.lobbyPreviewKey = '';
     this.localTurnKey = '';
     this.firePending = false;
     this.skipPending = false;
     this.hideBanner();
+    this.hideRoundBanner();
     this.hideGameOverlay();
     byId('reconnect-overlay').classList.add('hidden');
     this.hideInvite();
@@ -857,6 +905,8 @@ class App implements GameSession {
       state.roomCode,
       state.hostId,
       state.themeChoice,
+      state.previewTheme,
+      state.previewSeed,
       this.localSessionId,
       players
         .map(
@@ -987,8 +1037,24 @@ class App implements GameSession {
 
     const themeSelect = byId<HTMLSelectElement>('lobby-theme');
     if (themeSelect.value !== state.themeChoice) themeSelect.value = state.themeChoice;
+    const previewTheme = getTheme(state.previewTheme);
+    byId('lobby-env-choice').textContent =
+      state.themeChoice === 'random' ? `RANDOM → ${previewTheme.name.toUpperCase()}` : previewTheme.name.toUpperCase();
+    byId('lobby-env-blurb').textContent = previewTheme.blurb;
     byId('lobby-theme-blurb').textContent =
-      state.themeChoice === 'random' ? 'A random theme is picked when the match starts.' : (THEMES[state.themeChoice as ThemeId]?.blurb ?? '');
+      state.themeChoice === 'random'
+        ? `A random environment is picked when the match starts. Preview: ${previewTheme.name}.`
+        : `${previewTheme.name}: ${previewTheme.blurb}`;
+    const tagsEl = byId('lobby-env-tags');
+    tagsEl.innerHTML = '';
+    for (const tag of ENV_TAGS[previewTheme.id] ?? []) {
+      tagsEl.appendChild(makeEl('span', 'env-tag', tag));
+    }
+    const previewKey = `${state.previewSeed}:${previewTheme.id}`;
+    if (previewKey !== this.lobbyPreviewKey) {
+      this.lobbyPreviewKey = previewKey;
+      this.drawLobbyPreview(state.previewSeed, previewTheme.id);
+    }
 
     const allReady = players.length >= 2 && players.every((p) => p.ready && p.connected);
     const startBtn = byId<HTMLButtonElement>('btn-lobby-start');
@@ -1001,6 +1067,43 @@ class App implements GameSession {
     byId('lobby-start-hint').textContent = hint;
   }
 
+  private drawLobbyPreview(seed: number, themeId: ThemeId): void {
+    const canvas = byId<HTMLCanvasElement>('lobby-preview');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const theme = getTheme(themeId);
+    const safeSeed = seed > 0 ? seed : 1;
+    const terrain = generateTerrain(safeSeed, theme.id);
+
+    const bgCanvas = document.createElement('canvas');
+    bgCanvas.width = WORLD_WIDTH;
+    bgCanvas.height = WORLD_HEIGHT;
+    const bgCtx = bgCanvas.getContext('2d');
+    if (!bgCtx) return;
+    paintBackground(bgCtx, null, theme, safeSeed, terrain);
+
+    const terrainCanvas = document.createElement('canvas');
+    terrainCanvas.width = WORLD_WIDTH;
+    terrainCanvas.height = WORLD_HEIGHT;
+    const terrainCtx = terrainCanvas.getContext('2d');
+    if (!terrainCtx) return;
+    paintTerrain(terrainCtx, terrain, theme);
+
+    ctx.imageSmoothingEnabled = false;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(bgCanvas, 0, 0, canvas.width, canvas.height);
+    ctx.drawImage(terrainCanvas, 0, 0, canvas.width, canvas.height);
+
+    const waterY = Math.round((WATER_Y / WORLD_HEIGHT) * canvas.height);
+    const waterGrad = ctx.createLinearGradient(0, waterY, 0, canvas.height);
+    waterGrad.addColorStop(0, theme.water);
+    waterGrad.addColorStop(1, theme.waterDeep);
+    ctx.globalAlpha = 0.82;
+    ctx.fillStyle = waterGrad;
+    ctx.fillRect(0, waterY, canvas.width, canvas.height - waterY);
+    ctx.globalAlpha = 1;
+  }
+
   // ---------------------------------------------------------------------------
   // Game screen lifecycle
   // ---------------------------------------------------------------------------
@@ -1010,8 +1113,10 @@ class App implements GameSession {
     this.setUrlRoom(state.roomCode || this.net.roomId);
     this.setScreen('game');
     this.lobbySig = '';
+    this.lobbyPreviewKey = '';
     this.gameOverSig = '';
     this.weaponsSig = '';
+    this.hazardsSig = '';
     this.catSelectSig = '';
     this.rosterSig = '';
     this.portraitKey = '';
@@ -1022,6 +1127,7 @@ class App implements GameSession {
     this.resetInput(false);
     this.hideGameOverlay();
     this.hideBanner();
+    this.hideRoundBanner();
     this.ensureGameScene();
     if (this.localTerrain) {
       this.applyTerrainNow();
@@ -1089,12 +1195,27 @@ class App implements GameSession {
     setBattleSession(null);
   }
 
-  private buildTerrain(seed: number, theme: ThemeId, carves: CarveOp[]): void {
-    const sig = `${carves.length}:${carves.reduce((acc, c) => (acc + Math.imul(Math.round(c.x), 73856093) + Math.imul(Math.round(c.y), 19349663) + Math.imul(Math.round(c.r), 83492791)) | 0, 0)}`;
-    const key = `${seed}:${theme}:${sig}`;
+  private buildTerrain(seed: number, theme: ThemeId, carves: CarveOp[], collapses: CollapseRun[] = []): void {
+    const carveHash = carves.reduce(
+      (acc, c) =>
+        (acc +
+          Math.imul(Math.round(c.x), 73856093) +
+          Math.imul(Math.round(c.y), 19349663) +
+          Math.imul(Math.round(c.r), 83492791) +
+          Math.imul(Math.round((c.penetration ?? 1) * 100), 2654435761) +
+          Math.imul(Math.round((c.roughness ?? 0) * 1000), 40503)) |
+        0,
+      0,
+    );
+    const collapseHash = collapses.reduce(
+      (acc, r) => (acc + Math.imul(r.y, 73856093) + Math.imul(r.x0, 19349663) + Math.imul(r.x1, 83492791)) | 0,
+      0,
+    );
+    const key = `${seed}:${theme}:${carves.length}:${carveHash}:${collapses.length}:${collapseHash}`;
     if (this.terrainKey === key && this.localTerrain) return;
     const terrain = generateTerrain(seed, theme);
     if (carves.length > 0) applyCarveOps(terrain, carves);
+    if (collapses.length > 0) applyCollapseRuns(terrain, collapses);
     this.localTerrain = terrain;
     this.terrainSeed = seed;
     this.terrainTheme = theme;
@@ -1162,6 +1283,43 @@ class App implements GameSession {
     this.gameOverSig = '';
   }
 
+  private showRoundBanner(msg: RoundAdvanceMessage): void {
+    const banner = byId('round-banner');
+    byId('round-banner-small').textContent = 'ARSENAL UPGRADED';
+    byId('round-banner-title').textContent = `ROUND ${msg.round}`;
+    const unlockedNames = (msg.unlocked ?? []).map((id) => WEAPONS[id]?.name ?? id);
+    let text = '';
+    if (unlockedNames.length > 0) {
+      text = `NEW WEAPONS: ${unlockedNames.join(' · ').toUpperCase()}`;
+    } else if (msg.nextRound !== null) {
+      const nextNames = getWeaponsUnlockedAtRound(msg.nextRound).map((id) => WEAPONS[id]?.shortName ?? id);
+      text = `NEXT UNLOCK AT ROUND ${msg.nextRound}: ${nextNames.join(' · ')}`;
+    } else {
+      text = 'FULL ARSENAL UNLOCKED';
+    }
+    byId('round-banner-unlocks').textContent = text;
+    banner.classList.remove('hidden', 'leaving');
+    if (this.roundBannerTimer !== null) window.clearTimeout(this.roundBannerTimer);
+    if (this.roundBannerHideTimer !== null) window.clearTimeout(this.roundBannerHideTimer);
+    this.roundBannerTimer = window.setTimeout(() => {
+      banner.classList.add('leaving');
+      this.roundBannerHideTimer = window.setTimeout(() => {
+        banner.classList.add('hidden');
+        banner.classList.remove('leaving');
+      }, 260);
+    }, 2800);
+  }
+
+  private hideRoundBanner(): void {
+    if (this.roundBannerTimer !== null) window.clearTimeout(this.roundBannerTimer);
+    if (this.roundBannerHideTimer !== null) window.clearTimeout(this.roundBannerHideTimer);
+    this.roundBannerTimer = null;
+    this.roundBannerHideTimer = null;
+    const banner = byId('round-banner');
+    banner.classList.add('hidden');
+    banner.classList.remove('leaving');
+  }
+
   // ---------------------------------------------------------------------------
   // HUD rendering
   // ---------------------------------------------------------------------------
@@ -1172,6 +1330,7 @@ class App implements GameSession {
     const activeCat = activePlayer ? activePlayer.cats[state.activeCatIndex] : undefined;
     const isMine = state.activePlayerId === this.localSessionId;
     const playing = state.phase === 'playing';
+    const grappleActive = this.isGrappleActive(state);
 
     // Keep local aim in sync when the active turn changes
     const turnKey = `${state.activePlayerId}:${state.turn}:${this.localSessionId}`;
@@ -1182,28 +1341,39 @@ class App implements GameSession {
       this.cancelPendingAim();
       this.resetInput(false);
       if (isMine && self) {
-        const ammo = self.ammo[weaponIndex(isWeaponId(self.selectedWeapon) ? self.selectedWeapon : 'zooka')] ?? 0;
-        let weapon: WeaponId = isWeaponId(self.selectedWeapon) && ammo !== 0 ? self.selectedWeapon : 'zooka';
-        if ((self.ammo[weaponIndex(weapon)] ?? 0) === 0) weapon = 'zooka';
+        const weapon = this.resolveLocalWeapon(state, self, self.selectedWeapon);
+        const def = WEAPONS[weapon];
         this.localAim = {
           angleDeg: self.aimAngle,
           power: self.power,
           weapon,
           targetX: self.targetX,
           targetY: self.targetY,
+          fuse: def.fuseConfig ? clampFuseFor(def, self.fuse ?? defaultFuseFor(def)) : (self.fuse ?? 2),
         };
       }
     }
 
-    const isMyTurn = playing && isMine && !this.firePending && !this.skipPending && !!activeCat?.alive;
+    const isMyTurn = playing && isMine && !this.firePending && !this.skipPending && !grappleActive && !!activeCat?.alive;
     if (isMyTurn && self) {
-      if ((self.ammo[weaponIndex(this.localAim.weapon)] ?? 0) === 0) {
-        this.localAim.weapon = 'zooka';
+      if (this.resolveLocalWeapon(state, self, this.localAim.weapon) !== this.localAim.weapon) {
+        this.localAim.weapon = this.resolveLocalWeapon(state, self, 'zooka');
       }
     }
 
     // Top bar
     byId('hud-turn').textContent = String(Math.max(1, state.turn));
+    byId('hud-env-name').textContent = getTheme(state.theme).name.toUpperCase();
+    const progressionRound = Math.max(1, state.progressionRound || 1);
+    byId('hud-progression-round').textContent = String(progressionRound);
+    const nextUnlockRound = getNextUnlockRound(progressionRound);
+    const nextUnlockEl = byId('hud-next-unlock');
+    if (nextUnlockRound !== null) {
+      const names = getWeaponsUnlockedAtRound(nextUnlockRound).map((id) => WEAPONS[id]?.shortName ?? id);
+      nextUnlockEl.textContent = `NEXT R${nextUnlockRound}: ${names.join(' · ')}`;
+    } else {
+      nextUnlockEl.textContent = 'FULL ARSENAL UNLOCKED';
+    }
     const teamNameEl = byId('hud-active-team');
     const nameEl = byId('hud-active-name');
     const dotEl = byId('hud-active-dot');
@@ -1230,6 +1400,9 @@ class App implements GameSession {
       badge.textContent = 'MATCH OVER';
     } else if (state.phase === 'resolving') {
       badge.textContent = 'RESOLVING...';
+    } else if (grappleActive) {
+      badge.textContent = 'GRAPPLE!';
+      badge.classList.add(isMine ? 'yours' : 'enemy');
     } else if (isMine) {
       badge.textContent = 'YOUR TURN';
       badge.classList.add('yours');
@@ -1249,6 +1422,9 @@ class App implements GameSession {
     fill.style.width = `${pct * 50}%`;
     fill.style.left = w >= 0 ? '50%' : `${50 - pct * 50}%`;
     fill.style.background = w >= 0 ? '#7bd8ff' : '#ffb347';
+
+    // Active hazards summary
+    this.renderHazards(state);
 
     // Active cat panel (always shows the active team's cat)
     const panelPlayer = activePlayer ?? self;
@@ -1290,17 +1466,19 @@ class App implements GameSession {
       byId('hud-angle').textContent = `${Math.round(eff.angleDeg)}°`;
       byId('hud-power').textContent = String(Math.round(eff.power));
       byId('hud-power-fill').style.width = `${clamp(((eff.power - POWER_MIN) / (POWER_MAX - POWER_MIN)) * 100, 0, 100)}%`;
-      const desc = WEAPONS[eff.weapon]?.description ?? '';
-      byId('hud-weapon-desc').textContent = desc;
     }
+    this.renderWeaponDetail(eff, isMyTurn);
     (byId('btn-fire') as HTMLButtonElement).disabled = !isMyTurn;
     (byId('btn-skip') as HTMLButtonElement).disabled = !isMyTurn;
 
     // Roster
     this.renderRoster(state);
 
-    // Resolve indicator
-    byId('resolve-indicator').classList.toggle('hidden', state.phase !== 'resolving');
+    // Resolve / grapple indicator
+    const resolveEl = byId('resolve-indicator');
+    const showResolve = state.phase === 'resolving' || (playing && grappleActive);
+    resolveEl.classList.toggle('hidden', !showResolve);
+    if (showResolve) resolveEl.textContent = state.phase === 'resolving' ? 'SHOT IN FLIGHT...' : 'YARN GRAPPLE PULLING...';
 
     // Loading overlay for terrain
     const terrainReady = this.terrainKey !== '' && this.terrainAppliedKey === this.terrainKey && this.scene !== null;
@@ -1312,6 +1490,66 @@ class App implements GameSession {
       this.renderGameOver(state);
     } else {
       byId('gameover-panel').classList.add('hidden');
+    }
+  }
+
+  private isGrappleActive(state: RoomState | null): boolean {
+    return !!state && typeof state.grappleCatRef === 'string' && state.grappleCatRef.length > 0;
+  }
+
+  private resolveLocalWeapon(state: RoomState, self: PlayerState, wanted: string): WeaponId {
+    const progressionRound = Math.max(1, state.progressionRound || 1);
+    if (isWeaponId(wanted) && isWeaponUnlocked(wanted, progressionRound) && (self.ammo[weaponIndex(wanted)] ?? 0) !== 0) {
+      return wanted;
+    }
+    return 'zooka';
+  }
+
+  private renderHazards(state: RoomState): void {
+    let mines = 0;
+    let clouds = 0;
+    let fires = 0;
+    let cloudTurns = 0;
+    let fireTurns = 0;
+    state.hazards.forEach((h) => {
+      if (h.kind === 'mine') mines++;
+      else if (h.kind === 'cloud') {
+        clouds++;
+        cloudTurns = Math.max(cloudTurns, h.turnsLeft);
+      } else if (h.kind === 'fire') {
+        fires++;
+        fireTurns = Math.max(fireTurns, h.turnsLeft);
+      }
+    });
+    const sig = `${mines}:${clouds}:${cloudTurns}:${fires}:${fireTurns}`;
+    if (sig === this.hazardsSig) return;
+    this.hazardsSig = sig;
+    const el = byId('hud-hazards');
+    el.innerHTML = '';
+    if (mines === 0 && clouds === 0 && fires === 0) {
+      el.appendChild(makeEl('span', 'hazard-chip clear', 'NO HAZARDS'));
+      return;
+    }
+    if (mines > 0) el.appendChild(makeEl('span', 'hazard-chip mine', `${mines} ${mines === 1 ? 'MINE' : 'MINES'}`));
+    if (clouds > 0) el.appendChild(makeEl('span', 'hazard-chip cloud', `${clouds} ${clouds === 1 ? 'CLOUD' : 'CLOUDS'} ${cloudTurns}T`));
+    if (fires > 0) el.appendChild(makeEl('span', 'hazard-chip fire', `${fires} ${fires === 1 ? 'FIRE' : 'FIRES'} ${fireTurns}T`));
+  }
+
+  private renderWeaponDetail(eff: LocalAim | null, isMyTurn: boolean): void {
+    const def = eff ? WEAPONS[eff.weapon] ?? WEAPONS.zooka : WEAPONS.zooka;
+    byId('hud-weapon-name').textContent = eff ? def.name : 'Select a weapon';
+    byId('hud-weapon-category').textContent = eff ? def.category.toUpperCase() : 'IDLE';
+    byId('hud-weapon-desc').textContent = eff ? def.description : 'Select a weapon';
+    const fuseBtn = byId<HTMLButtonElement>('btn-fuse');
+    if (eff && def.fuseConfig) {
+      const fuse = clampFuseFor(def, eff.fuse ?? defaultFuseFor(def));
+      byId('hud-fuse-value').textContent = `${fuse.toFixed(1)}s`;
+      fuseBtn.classList.remove('hidden');
+      fuseBtn.disabled = !isMyTurn;
+      fuseBtn.title = `Cycle fuse (${def.fuseConfig.min.toFixed(1)}s–${def.fuseConfig.max.toFixed(1)}s) — press R`;
+    } else {
+      fuseBtn.classList.add('hidden');
+      fuseBtn.disabled = true;
     }
   }
 
@@ -1342,8 +1580,10 @@ class App implements GameSession {
   }
 
   private renderWeapons(activePlayer: PlayerState | undefined, eff: LocalAim | null, isMyTurn: boolean): void {
+    const state = this.roomState;
+    const progressionRound = Math.max(1, state?.progressionRound || 1);
     const ammoList = activePlayer ? Array.from({ length: WEAPON_IDS.length }, (_, i) => activePlayer.ammo[i] ?? 0) : [];
-    const sig = `${activePlayer?.id ?? 'none'}|${isMyTurn ? 1 : 0}|${eff?.weapon ?? 'none'}|${ammoList.join(',')}`;
+    const sig = `${activePlayer?.id ?? 'none'}|${progressionRound}|${isMyTurn ? 1 : 0}|${eff?.weapon ?? 'none'}|${ammoList.join(',')}`;
     if (sig === this.weaponsSig) return;
     this.weaponsSig = sig;
     const el = byId('hud-weapons');
@@ -1351,18 +1591,31 @@ class App implements GameSession {
     for (let i = 0; i < WEAPON_LIST.length; i++) {
       const def = WEAPON_LIST[i];
       const ammo = ammoList[i] ?? 0;
+      const locked = progressionRound < def.unlockRound;
       const selected = eff?.weapon === def.id;
-      const btn = makeEl('button', `weapon-btn${selected ? ' selected' : ''}${ammo === 0 ? ' empty' : ''}`) as HTMLButtonElement;
+      const btn = makeEl(
+        'button',
+        `weapon-btn${selected ? ' selected' : ''}${locked ? ' locked' : ammo === 0 ? ' empty' : ''}`,
+      ) as HTMLButtonElement;
       btn.type = 'button';
       btn.style.setProperty('--weapon-color', def.color);
-      btn.title = `${def.name}: ${def.description}`;
-      btn.disabled = !isMyTurn || ammo === 0;
-      btn.appendChild(makeEl('span', 'weapon-hotkey', def.hotkey));
-      btn.appendChild(makeEl('span', 'weapon-ammo', ammo < 0 ? '∞' : String(ammo)));
+      btn.title = locked
+        ? `${def.name} — unlocks at arsenal round ${def.unlockRound}`
+        : `${def.name}: ${def.description}`;
+      btn.disabled = !isMyTurn || locked || ammo === 0;
+      if (def.hotkey) btn.appendChild(makeEl('span', 'weapon-hotkey', def.hotkey));
+      if (locked) {
+        const lock = makeEl('span', 'weapon-lock');
+        lock.appendChild(makeEl('b', undefined, 'LOCK'));
+        lock.appendChild(makeEl('small', undefined, `R${def.unlockRound}`));
+        btn.appendChild(lock);
+      } else {
+        btn.appendChild(makeEl('span', 'weapon-ammo', ammo < 0 ? '∞' : String(ammo)));
+      }
       const canvas = makeEl('canvas');
       drawWeaponIcon(canvas, def.id);
       btn.appendChild(canvas);
-      btn.appendChild(makeEl('span', 'weapon-name', WEAPON_SHORT[def.id]));
+      btn.appendChild(makeEl('span', 'weapon-name', def.shortName));
       btn.addEventListener('click', () => this.selectWeapon(def.id));
       el.appendChild(btn);
     }
@@ -1493,6 +1746,7 @@ class App implements GameSession {
   private bindGameButtons(): void {
     byId('btn-fire').addEventListener('click', () => this.doFire());
     byId('btn-skip').addEventListener('click', () => this.doSkip());
+    byId('btn-fuse').addEventListener('click', () => this.cycleFuse());
     byId('btn-game-leave').addEventListener('click', () => {
       this.openConfirm('Leave room?', 'If a match is in progress, your team will be eliminated and you will return to the main menu.', 'Leave', () => void this.leaveRoom());
     });
@@ -1529,6 +1783,7 @@ class App implements GameSession {
     if (!state || state.phase !== 'playing') return false;
     if (state.activePlayerId !== this.localSessionId) return false;
     if (this.firePending || this.skipPending) return false;
+    if (this.isGrappleActive(state)) return false;
     const self = state.players.get(this.localSessionId);
     const cat = self?.cats[state.activeCatIndex];
     return !!(self && cat && cat.alive);
@@ -1587,9 +1842,29 @@ class App implements GameSession {
       this.changePower(-2);
       return;
     }
-    if (key >= '1' && key <= '5') {
+    if (key === 'r') {
+      e.preventDefault();
+      if (!e.repeat) this.cycleFuse();
+      return;
+    }
+    if (e.code === 'BracketLeft' || key === '[') {
+      e.preventDefault();
+      if (!e.repeat) this.cycleWeapon(-1);
+      return;
+    }
+    if (e.code === 'BracketRight' || key === ']') {
+      e.preventDefault();
+      if (!e.repeat) this.cycleWeapon(1);
+      return;
+    }
+    if (key >= '1' && key <= '9') {
       const idx = Number(key) - 1;
       const weapon = WEAPON_IDS[idx];
+      if (weapon) this.selectWeapon(weapon);
+      return;
+    }
+    if (key === '0') {
+      const weapon = WEAPON_IDS[9];
       if (weapon) this.selectWeapon(weapon);
       return;
     }
@@ -1686,15 +1961,58 @@ class App implements GameSession {
     const self = state?.players.get(this.localSessionId);
     if (!state || !self) return;
     if (!isWeaponId(id)) return;
+    const def = WEAPONS[id];
+    if (!isWeaponUnlocked(id, Math.max(1, state.progressionRound || 1))) {
+      this.showToast(`${def.name} is locked until arsenal round ${def.unlockRound}!`, 'error');
+      return;
+    }
     const ammo = self.ammo[weaponIndex(id)] ?? 0;
     if (ammo === 0) {
       this.showToast('Out of ammo for that weapon!', 'error');
       return;
     }
+    if (this.localAim.weapon === id) return;
     this.localAim.weapon = id;
+    const payload: AimPayload = { weapon: id };
+    if (def.fuseConfig) {
+      this.localAim.fuse = clampFuseFor(def, this.localAim.fuse);
+      payload.fuse = this.localAim.fuse;
+    }
     this.sound.click();
-    this.queueAim({ weapon: id }, true);
+    this.queueAim(payload, true);
     this.weaponsSig = '';
+    this.refreshHudNow();
+  }
+
+  private cycleWeapon(dir: 1 | -1): void {
+    if (!this.isLocalTurn()) return;
+    const state = this.roomState;
+    const self = state?.players.get(this.localSessionId);
+    if (!state || !self) return;
+    const progressionRound = Math.max(1, state.progressionRound || 1);
+    const available = WEAPON_LIST.filter(
+      (def) => progressionRound >= def.unlockRound && (self.ammo[weaponIndex(def.id)] ?? 0) !== 0,
+    );
+    if (available.length === 0) return;
+    const currentIdx = available.findIndex((def) => def.id === this.localAim.weapon);
+    let nextIdx: number;
+    if (currentIdx < 0) nextIdx = dir > 0 ? 0 : available.length - 1;
+    else nextIdx = (currentIdx + dir + available.length) % available.length;
+    this.selectWeapon(available[nextIdx].id);
+  }
+
+  private cycleFuse(): void {
+    if (!this.isLocalTurn()) return;
+    const def = WEAPONS[this.localAim.weapon];
+    const cfg = def?.fuseConfig;
+    if (!def || !cfg) return;
+    const current = clampFuseFor(def, this.localAim.fuse);
+    const stepCount = Math.round((cfg.max - cfg.min) / cfg.step);
+    const currentStep = Math.round((current - cfg.min) / cfg.step);
+    const nextStep = (currentStep + 1) % (stepCount + 1);
+    this.localAim.fuse = Math.round((cfg.min + nextStep * cfg.step) * 100) / 100;
+    this.sound.click();
+    this.queueAim({ fuse: this.localAim.fuse }, true);
     this.refreshHudNow();
   }
 
@@ -1717,6 +2035,11 @@ class App implements GameSession {
     const state = this.roomState;
     const self = state?.players.get(this.localSessionId);
     if (!state || !self) return;
+    const def = WEAPONS[this.localAim.weapon];
+    if (!isWeaponUnlocked(this.localAim.weapon, Math.max(1, state.progressionRound || 1))) {
+      this.showToast(`${def.name} is locked until arsenal round ${def.unlockRound}!`, 'error');
+      return;
+    }
     const ammo = self.ammo[weaponIndex(this.localAim.weapon)] ?? 0;
     if (ammo === 0) {
       this.showToast('Out of ammo for that weapon!', 'error');
@@ -1727,8 +2050,10 @@ class App implements GameSession {
     this.firePending = true;
     this.skipPending = true;
     const aim = this.localAim;
-    this.net.sendFire({ angle: aim.angleDeg, power: aim.power, targetX: aim.targetX, targetY: aim.targetY });
-    this.armActionSafety();
+    const payload: FirePayload = { angle: aim.angleDeg, power: aim.power, targetX: aim.targetX, targetY: aim.targetY };
+    if (def.fuseConfig) payload.fuse = clampFuseFor(def, aim.fuse);
+    this.net.sendFire(payload);
+    this.armActionSafety(def.utility === 'grapple' ? 260 : 1100);
     this.refreshHudNow();
   }
 

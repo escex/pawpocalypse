@@ -11,8 +11,10 @@ import {
   type MatchStartMessage,
   type MovePayload,
   type RoomState,
+  type RoundAdvanceMessage,
   type ShotMessage,
   type TerrainSyncMessage,
+  type TerrainUpdateMessage,
   type ToastMessage,
   type TurnStartMessage,
 } from '@pawpocalypse/shared';
@@ -27,10 +29,12 @@ export interface NetCallbacks {
   onToast(msg: ToastMessage): void;
   onShot(msg: ShotMessage): void;
   onTerrainSync(msg: TerrainSyncMessage): void;
+  onTerrainUpdate(msg: TerrainUpdateMessage): void;
   onTurnStart(msg: TurnStartMessage): void;
   onMatchStart(msg: MatchStartMessage): void;
   onGameOver(msg: GameOverMessage): void;
   onCatEvent(msg: CatEventMessage): void;
+  onRoundAdvance(msg: RoundAdvanceMessage): void;
   onDrop(): void;
   onReconnect(): void;
   onLeave(code: number, reason?: string): void;
@@ -122,10 +126,12 @@ export class NetClient {
     anyRoom.onMessage(MSG.TOAST, (m) => this.callbacks.onToast(m as ToastMessage));
     anyRoom.onMessage(MSG.SHOT, (m) => this.callbacks.onShot(m as ShotMessage));
     anyRoom.onMessage(MSG.TERRAIN_SYNC, (m) => this.callbacks.onTerrainSync(m as TerrainSyncMessage));
+    anyRoom.onMessage(MSG.TERRAIN_UPDATE, (m) => this.callbacks.onTerrainUpdate(m as TerrainUpdateMessage));
     anyRoom.onMessage(MSG.TURN_START, (m) => this.callbacks.onTurnStart(m as TurnStartMessage));
     anyRoom.onMessage(MSG.MATCH_START, (m) => this.callbacks.onMatchStart(m as MatchStartMessage));
     anyRoom.onMessage(MSG.GAME_OVER, (m) => this.callbacks.onGameOver(m as GameOverMessage));
     anyRoom.onMessage(MSG.CAT_EVENT, (m) => this.callbacks.onCatEvent(m as CatEventMessage));
+    anyRoom.onMessage(MSG.ROUND_ADVANCE, (m) => this.callbacks.onRoundAdvance(m as RoundAdvanceMessage));
 
     anyRoom.onStateChange((state) => {
       if (token !== this.attachToken) return;

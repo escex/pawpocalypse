@@ -8,6 +8,7 @@ export interface AimPreviewData {
   targetX: number;
   targetY: number;
   wind: number;
+  fuse?: number;
 }
 
 export interface GameSession {

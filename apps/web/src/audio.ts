@@ -2,12 +2,23 @@ import type { WeaponId } from '@pawpocalypse/shared';
 
 type SoundName = 'click' | 'explosion' | 'bounce' | 'split' | 'splash' | 'meow' | 'meow_turn' | 'hurt' | 'death' | 'victory' | 'defeat' | 'ready' | 'join';
 
-const SHOOT_SOUNDS: Record<WeaponId, () => string> = {
-  zooka: () => 'shoot_zooka',
-  yarn: () => 'shoot_yarn',
-  hairball: () => 'shoot_hairball',
-  laser: () => 'shoot_laser',
-  catnip: () => 'shoot_catnip',
+const SHOOT_SOUNDS: Record<WeaponId, string> = {
+  zooka: 'shoot_zooka',
+  yarn: 'shoot_yarn',
+  hairball: 'shoot_hairball',
+  laser: 'shoot_laser',
+  catnip: 'shoot_catnip',
+  clawshot: 'shoot_clawshot',
+  tunatin: 'shoot_tunatin',
+  mine: 'shoot_mine',
+  merang: 'shoot_merang',
+  drill: 'shoot_drill',
+  grapple: 'shoot_grapple',
+  cloud: 'shoot_cloud',
+  barrage: 'shoot_barrage',
+  napalm: 'shoot_napalm',
+  vortex: 'shoot_vortex',
+  cannon: 'shoot_cannon',
 };
 
 const MUSIC_BASS = [45, 0, 45, 0, 48, 0, 43, 0, 45, 0, 45, 0, 50, 0, 48, 0, 41, 0, 41, 0, 45, 0, 40, 0, 41, 0, 45, 0, 48, 0, 47, 0];
@@ -187,7 +198,7 @@ export class SoundManager {
   }
 
   shoot(weapon: WeaponId): void {
-    const name = SHOOT_SOUNDS[weapon]?.() ?? 'shoot_zooka';
+    const name = SHOOT_SOUNDS[weapon] ?? 'shoot_zooka';
     switch (name) {
       case 'shoot_zooka':
         this.sfxNoise(0.34, 0.22, 1800, 'lowpass', 0, 180);
@@ -208,6 +219,56 @@ export class SoundManager {
       case 'shoot_catnip':
         this.sfxTone(860, 0.34, 'sine', 0.12, 320);
         this.sfxTone(640, 0.28, 'triangle', 0.07, 240, 0.1);
+        break;
+      case 'shoot_clawshot':
+        this.sfxNoise(0.16, 0.24, 2600, 'bandpass', 0, 700);
+        this.sfxTone(420, 0.1, 'square', 0.1, 140);
+        this.sfxNoise(0.08, 0.16, 1800, 'bandpass', 0.06, 500);
+        break;
+      case 'shoot_tunatin':
+        this.sfxTone(520, 0.09, 'triangle', 0.15, 300);
+        this.sfxTone(780, 0.16, 'triangle', 0.08, 620, 0.04);
+        this.sfxNoise(0.07, 0.08, 2000, 'bandpass');
+        break;
+      case 'shoot_mine':
+        this.sfxTone(260, 0.14, 'triangle', 0.12, 420);
+        this.sfxTone(880, 0.06, 'square', 0.06, 880, 0.12);
+        break;
+      case 'shoot_merang':
+        this.sfxNoise(0.3, 0.14, 500, 'bandpass', 0, 1600);
+        this.sfxTone(300, 0.28, 'triangle', 0.09, 520);
+        break;
+      case 'shoot_drill':
+        this.sfxNoise(0.45, 0.2, 320, 'lowpass', 0, 140);
+        this.sfxTone(90, 0.42, 'sawtooth', 0.14, 60);
+        this.sfxTone(180, 0.2, 'square', 0.05, 120);
+        break;
+      case 'shoot_grapple':
+        this.sfxTone(260, 0.2, 'sawtooth', 0.1, 1400);
+        this.sfxNoise(0.16, 0.1, 2400, 'bandpass', 0.04, 900);
+        break;
+      case 'shoot_cloud':
+        this.sfxNoise(0.4, 0.14, 3200, 'highpass', 0, 1600);
+        this.sfxTone(360, 0.3, 'sine', 0.07, 180);
+        break;
+      case 'shoot_barrage':
+        for (let i = 0; i < 3; i++) this.sfxTone(900 - i * 120, 0.14, 'sine', 0.07, 380 - i * 60, i * 0.05);
+        this.sfxNoise(0.2, 0.1, 1800, 'bandpass');
+        break;
+      case 'shoot_napalm':
+        this.sfxNoise(0.36, 0.18, 1100, 'lowpass', 0, 200);
+        this.sfxTone(160, 0.34, 'sawtooth', 0.12, 50);
+        this.sfxTone(240, 0.2, 'triangle', 0.07, 120, 0.05);
+        break;
+      case 'shoot_vortex':
+        this.sfxTone(520, 0.5, 'sawtooth', 0.09, 70);
+        this.sfxTone(780, 0.5, 'triangle', 0.06, 110, 0.02);
+        this.sfxNoise(0.4, 0.08, 700, 'lowpass', 0, 120);
+        break;
+      case 'shoot_cannon':
+        this.sfxNoise(0.6, 0.3, 1400, 'lowpass', 0, 100);
+        this.sfxTone(130, 0.55, 'sawtooth', 0.18, 38);
+        this.sfxTone(65, 0.6, 'square', 0.1, 30, 0.03);
         break;
     }
   }
@@ -274,6 +335,43 @@ export class SoundManager {
   defeat(): void {
     const notes = [67, 63, 60, 55, 48];
     notes.forEach((n, i) => this.sfxTone(midiToFreq(n), i === notes.length - 1 ? 0.55 : 0.2, 'sawtooth', 0.09, undefined, i * 0.17));
+  }
+
+  roundUp(): void {
+    const notes = [72, 76, 79, 84];
+    notes.forEach((n, i) => this.sfxTone(midiToFreq(n), 0.12, 'square', 0.1, undefined, i * 0.09));
+    this.sfxTone(midiToFreq(48), 0.35, 'triangle', 0.1, undefined, 0.05);
+  }
+
+  collapse(): void {
+    this.sfxNoise(0.55, 0.24, 260, 'lowpass', 0, 70);
+    this.sfxTone(75, 0.45, 'sawtooth', 0.12, 36);
+    this.sfxNoise(0.2, 0.12, 900, 'bandpass', 0.1, 300);
+  }
+
+  propBreak(): void {
+    this.sfxNoise(0.16, 0.18, 1300, 'bandpass', 0, 400);
+    this.sfxTone(180, 0.12, 'square', 0.08, 90);
+  }
+
+  fireBurst(): void {
+    this.sfxNoise(0.5, 0.2, 900, 'bandpass', 0, 2200);
+    this.sfxTone(120, 0.35, 'sawtooth', 0.1, 50);
+  }
+
+  cloudHiss(): void {
+    this.sfxNoise(0.5, 0.16, 2800, 'highpass', 0, 900);
+    this.sfxTone(300, 0.35, 'sine', 0.06, 140);
+  }
+
+  ragdollThud(): void {
+    this.sfxTone(110, 0.12, 'sine', 0.14, 55);
+    this.sfxNoise(0.08, 0.08, 500, 'lowpass');
+  }
+
+  beep(): void {
+    this.sfxTone(980, 0.07, 'square', 0.07, 980);
+    this.sfxTone(980, 0.07, 'square', 0.07, 980, 0.13);
   }
 
   play(name: SoundName): void {
