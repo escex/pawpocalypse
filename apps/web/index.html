@@ -71,7 +71,7 @@
 
           <p id="menu-status" class="status" role="status"></p>
           <div class="menu-footer">
-            <span>2–4 players</span><span>3 cats per team</span><span>16 weapons</span><span>5 environments</span><span>v2.0</span>
+            <span>2–4 players</span><span>3 cats per team</span><span>16 weapons</span><span>5 environments</span><span>large battlefields</span><span>v3.0</span>
           </div>
         </div>
       </section>
@@ -102,7 +102,7 @@
                 <span id="lobby-env-choice" class="you-name"></span>
               </div>
               <div class="lobby-preview-wrap">
-                <canvas id="lobby-preview" width="640" height="360" aria-label="Battlefield map preview"></canvas>
+                <canvas id="lobby-preview" width="640" height="216" aria-label="Battlefield map preview"></canvas>
               </div>
               <p id="lobby-env-blurb" class="hint"></p>
               <div id="lobby-env-tags" class="env-tags"></div>
@@ -173,12 +173,14 @@
           <div id="hud" class="hud">
             <div class="hud-top">
               <div class="hud-top-left">
-                <div class="hud-turn-label">TURN <span id="hud-turn">1</span> <span class="hud-sep">•</span> <span id="hud-env-name">CATastrophic Garden</span></div>
+                <div class="hud-turn-label">ROUND <span id="hud-round">1</span> <span class="hud-sep">•</span> TURN <span id="hud-turn">1</span> <span class="hud-sep">•</span> <span id="hud-env-name">CATastrophic Garden</span></div>
                 <div class="hud-active-line">
                   <span id="hud-active-dot" class="team-dot"></span>
                   <span id="hud-active-team">Team</span>
                   <span class="hud-sep">/</span>
                   <span id="hud-active-name">Player</span>
+                  <span class="hud-sep">/</span>
+                  <span id="hud-active-cat">CAT 1: CAT</span>
                 </div>
                 <div class="hud-progress-line">
                   <span class="hud-round-chip">ARSENAL ROUND <b id="hud-progression-round">1</b></span>
@@ -219,6 +221,19 @@
 
             <div class="hud-left">
               <div id="hud-roster" class="roster"></div>
+              <div class="turn-order-card">
+                <div class="panel-label">UP NEXT <span class="turn-order-sub">CAT 1s → CAT 2s → CAT 3s</span></div>
+                <div id="hud-turn-order" class="turn-order"></div>
+              </div>
+            </div>
+
+            <div class="minimap-panel" id="minimap-panel">
+              <div class="minimap-head">
+                <span>BATTLEFIELD MAP</span>
+                <button id="btn-camera-reset" class="btn btn-xs btn-ghost" type="button" title="Reset camera to active cat (C)">C CENTER</button>
+              </div>
+              <canvas id="hud-minimap" width="240" height="81" aria-label="Battlefield minimap"></canvas>
+              <div class="minimap-hint">CLICK PAN · WHEEL ZOOM · RMB DRAG</div>
             </div>
 
             <div id="turn-banner" class="turn-banner hidden">
@@ -244,6 +259,7 @@
                   <div class="cat-name-row">
                     <strong id="hud-team-name">Team</strong>
                     <span id="hud-cat-name">Cat</span>
+                    <span id="hud-cat-number" class="cat-number">CAT 1 OF 3</span>
                   </div>
                   <div class="bar-row">
                     <span class="bar-label">HP</span>
@@ -295,6 +311,8 @@
                   <span><kbd>1</kbd>–<kbd>0</kbd> weapon</span>
                   <span><kbd>[</kbd><kbd>]</kbd> cycle</span>
                   <span><kbd>R</kbd> fuse</span>
+                  <span>Wheel zoom</span>
+                  <span><kbd>C</kbd> center</span>
                   <span>Mouse aim</span>
                 </div>
               </div>
@@ -351,10 +369,12 @@
               <span><kbd>Space</kbd></span><span>Jump (hold a direction to leap sideways)</span>
               <span>Mouse over battlefield</span><span>Aim angle (or target for Catnip Strike / Whisker Barrage)</span>
               <span><kbd>Q</kbd> / <kbd>E</kbd></span><span>Adjust angle</span>
-              <span><kbd>W</kbd> / <kbd>S</kbd> or mouse wheel</span><span>Adjust power</span>
+              <span><kbd>W</kbd> / <kbd>S</kbd> (or <kbd>Shift</kbd> + wheel)</span><span>Adjust power</span>
               <span><kbd>1</kbd>–<kbd>0</kbd></span><span>Select weapon (first 10)</span>
               <span><kbd>[</kbd> / <kbd>]</kbd></span><span>Cycle through unlocked weapons</span>
               <span><kbd>R</kbd></span><span>Cycle Tuna Tin fuse</span>
+              <span>Wheel / right-drag / minimap</span><span>Camera zoom / pan / navigate (local only)</span>
+              <span><kbd>C</kbd> or <b>C CENTER</b></span><span>Recenter camera on the active cat</span>
               <span><kbd>F</kbd> or <kbd>Enter</kbd></span><span>Fire</span>
               <span><kbd>Esc</kbd></span><span>Close panels</span>
             </div>

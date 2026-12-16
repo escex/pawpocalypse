@@ -336,9 +336,9 @@ function drawSky(ctx: CanvasRenderingContext2D, theme: ThemeDef, seed: number): 
 
   if (theme.id === 'arctic' || theme.id === 'volcano') {
     const starColors = theme.id === 'arctic' ? ['#ffffff', '#bcd8ff', '#7bd8ff'] : ['#ffd9c2', '#ffb38a', '#ffe6c8'];
-    for (let i = 0; i < (theme.id === 'arctic' ? 90 : 40); i++) {
+    for (let i = 0; i < (theme.id === 'arctic' ? 190 : 90); i++) {
       const sx = Math.floor(rng() * WORLD_WIDTH);
-      const sy = Math.floor(rng() * (theme.id === 'arctic' ? 300 : 170));
+      const sy = Math.floor(rng() * (theme.id === 'arctic' ? WORLD_HEIGHT * 0.4 : WORLD_HEIGHT * 0.24));
       const big = rng() < 0.16;
       ctx.fillStyle = starColors[Math.floor(rng() * starColors.length)];
       ctx.globalAlpha = 0.3 + rng() * 0.6;
@@ -355,134 +355,217 @@ function drawSky(ctx: CanvasRenderingContext2D, theme: ThemeDef, seed: number): 
       const col = band === 0 ? '#5ef2b8' : band === 1 ? '#5ec8f0' : '#b28bff';
       ctx.fillStyle = col;
       for (let x = 0; x < WORLD_WIDTH; x += 12) {
-        const y = 90 + band * 46 + Math.sin(x * 0.008 + band * 1.7 + seed * 0.0001) * 34 + Math.sin(x * 0.021 + band) * 10;
-        ctx.fillRect(x, Math.round(y), 12, Math.round(26 + Math.sin(x * 0.013 + band) * 10));
+        const y =
+          WORLD_HEIGHT * 0.09 +
+          band * 58 +
+          Math.sin(x * 0.0038 + band * 1.7 + seed * 0.0001) * 54 +
+          Math.sin(x * 0.011 + band) * 16;
+        ctx.fillRect(x, Math.round(y), 12, Math.round(34 + Math.sin(x * 0.006 + band) * 14));
       }
       ctx.restore();
     }
   }
 
   if (theme.id === 'kitchen') {
-    // tiled backsplash stripes + bright window
+    // tiled backsplash stripes + bright windows spread across the large kitchen wall
     ctx.globalAlpha = 0.08;
     ctx.fillStyle = '#ffffff';
-    for (let x = 0; x < WORLD_WIDTH; x += 48) ctx.fillRect(x, 0, 20, 420);
+    for (let x = 0; x < WORLD_WIDTH; x += 48) ctx.fillRect(x, 0, 20, WORLD_HEIGHT * 0.42);
     ctx.globalAlpha = 1;
-    // window frame
-    ctx.fillStyle = '#8a5a3a';
-    ctx.fillRect(820, 70, 250, 190);
-    ctx.fillStyle = '#cfeeff';
-    ctx.fillRect(834, 84, 222, 162);
-    ctx.fillStyle = '#e8f7ff';
-    ctx.fillRect(840, 90, 100, 70);
-    ctx.fillStyle = '#8a5a3a';
-    ctx.fillRect(940, 84, 10, 162);
-    ctx.fillRect(834, 160, 222, 10);
-    ctx.fillStyle = '#fff7d6';
-    ctx.globalAlpha = 0.35;
-    ctx.beginPath();
-    ctx.moveTo(834, 246);
-    ctx.lineTo(1056, 246);
-    ctx.lineTo(900, 420);
-    ctx.lineTo(650, 420);
-    ctx.closePath();
-    ctx.fill();
-    ctx.globalAlpha = 1;
+    const drawWindow = (wx: number): void => {
+      const wy = 80;
+      ctx.fillStyle = '#8a5a3a';
+      ctx.fillRect(wx, wy, 250, 190);
+      ctx.fillStyle = '#cfeeff';
+      ctx.fillRect(wx + 14, wy + 14, 222, 162);
+      ctx.fillStyle = '#e8f7ff';
+      ctx.fillRect(wx + 20, wy + 20, 100, 70);
+      ctx.fillStyle = '#8a5a3a';
+      ctx.fillRect(wx + 120, wy + 14, 10, 162);
+      ctx.fillRect(wx + 14, wy + 90, 222, 10);
+      ctx.fillStyle = '#fff7d6';
+      ctx.globalAlpha = 0.35;
+      ctx.beginPath();
+      ctx.moveTo(wx + 14, wy + 176);
+      ctx.lineTo(wx + 236, wy + 176);
+      ctx.lineTo(wx + 80, wy + 390);
+      ctx.lineTo(wx - 170, wy + 390);
+      ctx.closePath();
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    };
+    drawWindow(700);
+    drawWindow(2050);
   }
 
   if (theme.id === 'junkyard') {
     // industrial smog bands
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 5; i++) {
       ctx.globalAlpha = 0.12;
       ctx.fillStyle = i % 2 ? '#8a7a9a' : '#5a5068';
-      const y = 170 + i * 38;
-      ctx.fillRect(0, y, WORLD_WIDTH, 26 + (i % 2) * 10);
+      const y = WORLD_HEIGHT * 0.18 + i * 52;
+      ctx.fillRect(0, y, WORLD_WIDTH, 32 + (i % 2) * 12);
     }
     ctx.globalAlpha = 1;
   }
-  void rng;
 }
 
 function drawSunOrMoon(ctx: CanvasRenderingContext2D, theme: ThemeDef, seed: number): void {
   const rng = mulberry32((seed ^ 0x1234abcd) >>> 0);
   if (theme.id === 'arctic') {
-    const mx = 190 + Math.floor(rng() * 280);
-    const my = 88 + Math.floor(rng() * 40);
-    pixelCircle(ctx, mx, my, 44, '#cfe6ff', 4, 0.14);
-    pixelCircle(ctx, mx, my, 26, '#ecf6ff', 4, 0.95);
-    pixelCircle(ctx, mx - 8, my - 6, 9, '#b9d4f2', 4, 0.8);
-    pixelCircle(ctx, mx + 9, my + 8, 5, '#c9dff5', 4, 0.8);
+    const mx = 260 + Math.floor(rng() * 520);
+    const my = Math.floor(WORLD_HEIGHT * 0.1) + Math.floor(rng() * 50);
+    pixelCircle(ctx, mx, my, 54, '#cfe6ff', 4, 0.14);
+    pixelCircle(ctx, mx, my, 32, '#ecf6ff', 4, 0.95);
+    pixelCircle(ctx, mx - 10, my - 8, 11, '#b9d4f2', 4, 0.8);
+    pixelCircle(ctx, mx + 11, my + 10, 6, '#c9dff5', 4, 0.8);
     return;
   }
   if (theme.id === 'volcano') {
     // glow behind horizon
-    const g = ctx.createLinearGradient(0, 260, 0, 520);
+    const top = WATER_Y - 520;
+    const g = ctx.createLinearGradient(0, top, 0, top + 380);
     g.addColorStop(0, 'rgba(255,90,40,0)');
     g.addColorStop(1, 'rgba(255,120,40,0.45)');
     ctx.fillStyle = g;
-    ctx.fillRect(0, 260, WORLD_WIDTH, 260);
+    ctx.fillRect(0, top, WORLD_WIDTH, 380);
     return;
   }
-  const sunX = 180 + Math.floor(rng() * (WORLD_WIDTH - 360));
-  const sunY = 88 + Math.floor(rng() * 56);
-  pixelCircle(ctx, sunX, sunY, 62, theme.sun, 4, 0.14);
-  pixelCircle(ctx, sunX, sunY, 46, theme.sun, 4, 0.32);
-  pixelCircle(ctx, sunX, sunY, 30, theme.sun, 4, 1);
-  pixelCircle(ctx, sunX - 8, sunY - 8, 10, '#ffffff', 4, 0.9);
+  const sunX = 300 + Math.floor(rng() * (WORLD_WIDTH - 600));
+  const sunY = Math.floor(WORLD_HEIGHT * 0.11) + Math.floor(rng() * 60);
+  pixelCircle(ctx, sunX, sunY, 72, theme.sun, 4, 0.14);
+  pixelCircle(ctx, sunX, sunY, 52, theme.sun, 4, 0.32);
+  pixelCircle(ctx, sunX, sunY, 34, theme.sun, 4, 1);
+  pixelCircle(ctx, sunX - 9, sunY - 9, 11, '#ffffff', 4, 0.9);
 }
 
 function drawEnvSilhouettes(ctx: CanvasRenderingContext2D, theme: ThemeDef, seed: number): void {
   const rng = mulberry32((seed ^ 0x77aa11) >>> 0);
+  const base = WATER_Y - 210;
+  ctx.save();
+  ctx.globalAlpha = 0.52;
   if (theme.id === 'junkyard') {
-    // cranes / factory silhouettes on the horizon
-    for (let i = 0; i < 3; i++) {
-      const cx = 140 + i * 420 + Math.floor(rng() * 120);
-      const h = 120 + Math.floor(rng() * 80);
+    // Cranes, ruined towers and a broken vehicle silhouette across the skyline.
+    for (let i = 0; i < 5; i++) {
+      const cx = 160 + i * 640 + Math.floor(rng() * 180);
+      const h = 170 + Math.floor(rng() * 120);
       ctx.fillStyle = '#3a3348';
-      ctx.fillRect(cx, 440 - h, 12, h + 60);
-      ctx.fillRect(cx - 60, 440 - h, 150, 8);
-      ctx.fillRect(cx + 70, 440 - h, 4, 46);
+      ctx.fillRect(cx, base - h, 14, h + 120);
+      ctx.fillRect(cx - 90, base - h, 210, 10);
+      ctx.fillRect(cx + 105, base - h, 5, 64);
       ctx.fillStyle = '#4a4158';
-      ctx.fillRect(cx + 58, 440 - h + 46, 28, 18);
+      ctx.fillRect(cx + 86, base - h + 64, 38, 24);
       ctx.fillStyle = '#3a3348';
-      ctx.fillRect(cx - 30, 440 - h + 8, 4, 70);
+      ctx.fillRect(cx - 46, base - h + 10, 5, 96);
+      // rusty ruined tower block
+      ctx.fillStyle = '#463d52';
+      ctx.fillRect(cx + 240, base - 130 - i * 14, 120, 250);
+      ctx.fillStyle = '#2d2838';
+      for (let w = 0; w < 3; w++) ctx.fillRect(cx + 254 + w * 32, base - 108 - i * 14, 18, 26);
+    }
+  } else if (theme.id === 'garden') {
+    // Distant giant ancient trees and a tiny overgrown ruin tower.
+    for (const [fx, sc] of [[0.18, 1.0], [0.54, 0.82], [0.86, 1.12]] as Array<[number, number]>) {
+      const tx = WORLD_WIDTH * fx + Math.floor(rng() * 120);
+      ctx.fillStyle = '#3c2c25';
+      ctx.fillRect(Math.round(tx - 14 * sc), Math.round(base - 150 * sc), Math.round(28 * sc), Math.round(160 * sc));
+      ctx.fillStyle = '#3a7050';
+      pixelCircle(ctx, tx, base - 170 * sc, 80 * sc, '#3a7050', 8, 0.85);
+      pixelCircle(ctx, tx - 58 * sc, base - 134 * sc, 50 * sc, '#467d59', 8, 0.82);
+      pixelCircle(ctx, tx + 62 * sc, base - 132 * sc, 48 * sc, '#3f7653', 8, 0.82);
+      ctx.fillStyle = '#5a946c';
+      pixelCircle(ctx, tx - 18 * sc, base - 186 * sc, 38 * sc, '#5a946c', 8, 0.5);
+    }
+    ctx.fillStyle = '#5a4a52';
+    ctx.fillRect(Math.round(WORLD_WIDTH * 0.72), base - 190, 84, 310);
+    for (let i = 0; i < 3; i++) ctx.fillRect(Math.round(WORLD_WIDTH * 0.72) + 20 + i * 22, base - 210 + i * 4, 12, 20);
+  } else if (theme.id === 'arctic') {
+    // Frozen ruined keep and glacier spires.
+    for (const fx of [0.22, 0.58, 0.84]) {
+      const tx = WORLD_WIDTH * fx + Math.floor(rng() * 180);
+      ctx.fillStyle = '#425a80';
+      ctx.fillRect(tx, base - 210, 150, 330);
+      for (let i = 0; i < 4; i++) ctx.fillRect(tx - 8 + i * 42, base - 240, 26, 40);
+      ctx.fillStyle = '#8fb8de';
+      ctx.fillRect(tx, base - 244, 150, 12);
+      ctx.fillStyle = '#2d4263';
+      for (let w = 0; w < 3; w++) ctx.fillRect(tx + 22 + w * 42, base - 170, 16, 34);
+      ctx.fillStyle = '#bfe6ff';
+      pixelCircle(ctx, tx + 75, base - 232, 22, '#bfe6ff', 4, 0.55);
+    }
+    for (let i = 0; i < 7; i++) {
+      const sx = 100 + i * 470 + Math.floor(rng() * 140);
+      ctx.fillStyle = '#7ea6cc';
+      ctx.beginPath();
+      ctx.moveTo(sx, base);
+      ctx.lineTo(sx + 34, base - 140 - (i % 3) * 45);
+      ctx.lineTo(sx + 76, base);
+      ctx.closePath();
+      ctx.fill();
+    }
+  } else if (theme.id === 'volcano') {
+    // Jagged lava spires and distant smoking vents.
+    for (let i = 0; i < 8; i++) {
+      const sx = 120 + i * 410 + Math.floor(rng() * 150);
+      const h = 120 + Math.floor(rng() * 150);
+      ctx.fillStyle = '#2f1a25';
+      ctx.beginPath();
+      ctx.moveTo(sx - 46, base + 40);
+      ctx.lineTo(sx, base - h);
+      ctx.lineTo(sx + 54, base + 40);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#ff7a1a';
+      ctx.fillRect(sx - 4, base - h + 30, 8, Math.round(h * 0.35));
     }
   } else if (theme.id === 'kitchen') {
-    // hanging rack with utensils silhouettes
-    ctx.fillStyle = '#8a5a3a';
-    ctx.fillRect(70, 72, 300, 10);
-    for (let i = 0; i < 5; i++) {
-      const x = 100 + i * 58 + Math.floor(rng() * 8);
-      ctx.fillStyle = '#9c6e4a';
-      ctx.fillRect(x, 82, 5, 34 + (i % 2) * 12);
-      if (i % 2 === 0) {
-        pixelCircle(ctx, x + 2, 122 + (i % 2) * 12, 11, '#9c6e4a', 3);
-      } else {
-        ctx.fillRect(x - 5, 116, 15, 16);
+    // Hanging utensil racks and shelves repeated across the kitchen wall.
+    for (let rack = 0; rack < 4; rack++) {
+      const rx = 90 + rack * 790 + Math.floor(rng() * 60);
+      ctx.fillStyle = '#8a5a3a';
+      ctx.fillRect(rx, 80, 330, 10);
+      for (let i = 0; i < 5; i++) {
+        const x = rx + 30 + i * 60 + Math.floor(rng() * 8);
+        ctx.fillStyle = '#9c6e4a';
+        ctx.fillRect(x, 90, 5, 38 + (i % 2) * 14);
+        if (i % 2 === 0) pixelCircle(ctx, x + 2, 134 + (i % 2) * 14, 12, '#9c6e4a', 3);
+        else ctx.fillRect(x - 5, 128, 16, 18);
       }
     }
-    // shelf on right with jars
-    ctx.fillStyle = '#8a5a3a';
-    ctx.fillRect(1090, 190, 150, 10);
-    const jarCols = ['#ff9ec7', '#ffd23f', '#7bd8ff'];
-    for (let i = 0; i < 3; i++) {
-      ctx.fillStyle = jarCols[i];
-      ctx.fillRect(1104 + i * 42, 150, 30, 40);
+    for (let shelf = 0; shelf < 3; shelf++) {
+      const sx = 480 + shelf * 980 + Math.floor(rng() * 100);
       ctx.fillStyle = '#8a5a3a';
-      ctx.fillRect(1100 + i * 42, 144, 38, 8);
-      ctx.fillStyle = 'rgba(255,255,255,0.35)';
-      ctx.fillRect(1108 + i * 42, 156, 6, 26);
+      ctx.fillRect(sx, 220, 170, 10);
+      const jarCols = ['#ff9ec7', '#ffd23f', '#7bd8ff'];
+      for (let i = 0; i < 3; i++) {
+        ctx.fillStyle = jarCols[i];
+        ctx.fillRect(sx + 14 + i * 46, 178, 34, 42);
+        ctx.fillStyle = '#8a5a3a';
+        ctx.fillRect(sx + 10 + i * 46, 171, 42, 9);
+        ctx.fillStyle = 'rgba(255,255,255,0.35)';
+        ctx.fillRect(sx + 18 + i * 46, 185, 7, 27);
+      }
     }
+    // Giant food landmark silhouettes on the counter horizon.
+    const foodX = Math.round(WORLD_WIDTH * 0.72);
+    ctx.fillStyle = '#c96a6a';
+    ctx.fillRect(foodX, base - 130, 180, 90);
+    ctx.fillStyle = '#ffd7e0';
+    ctx.fillRect(foodX - 10, base - 160, 200, 38);
+    ctx.fillStyle = '#e89cb4';
+    ctx.fillRect(foodX + 24, base - 184, 132, 28);
+    pixelCircle(ctx, foodX + 90, base - 198, 20, '#ff6b6b', 4);
   }
+  ctx.restore();
 }
 
 function drawCloudsLayer(ctx: CanvasRenderingContext2D, theme: ThemeDef, seed: number): void {
   const rng = mulberry32((seed ^ 0xc10d5) >>> 0);
-  const count = theme.id === 'volcano' ? 6 : 7;
+  const count = theme.id === 'volcano' ? 15 : 18;
   for (let i = 0; i < count; i++) {
     const cx = Math.floor(rng() * (WORLD_WIDTH + 200)) - 100;
-    const cy = 46 + Math.floor(rng() * 190);
-    const s = 0.7 + rng() * 0.9;
+    const cy = 54 + Math.floor(rng() * WORLD_HEIGHT * 0.24);
+    const s = 0.8 + rng() * 1.2;
     if (theme.id === 'volcano') {
       // ash smoke plumes
       ctx.globalAlpha = 0.32 + rng() * 0.2;
@@ -519,29 +602,30 @@ export function paintBackground(ctx: CanvasRenderingContext2D, cloudsCtx: Canvas
   drawEnvSilhouettes(ctx, theme, seed);
 
   if (theme.id === 'arctic') {
-    drawMountainLayer(ctx, seed, 430, 130, theme.hillsFar, 0.0022, 0x1111);
-    drawHills(ctx, seed, 468, 44, theme.hillsNear, 0.0038, 0x2222);
+    drawMountainLayer(ctx, seed, WATER_Y - 255, 185, theme.hillsFar, 0.0012, 0x1111);
+    drawHills(ctx, seed, WATER_Y - 190, 62, theme.hillsNear, 0.0022, 0x2222);
   } else if (theme.id === 'volcano') {
-    drawMountainLayer(ctx, seed, 440, 110, theme.hillsFar, 0.0026, 0x1111);
-    drawHills(ctx, seed, 486, 42, theme.hillsNear, 0.004, 0x2222);
+    drawMountainLayer(ctx, seed, WATER_Y - 245, 165, theme.hillsFar, 0.0014, 0x1111);
+    drawHills(ctx, seed, WATER_Y - 185, 58, theme.hillsNear, 0.0024, 0x2222);
   } else if (theme.id === 'kitchen') {
-    drawHills(ctx, seed, 418, 34, theme.hillsFar, 0.0034, 0x1111);
-    drawHills(ctx, seed, 468, 32, theme.hillsNear, 0.0044, 0x2222);
+    drawHills(ctx, seed, WATER_Y - 285, 46, theme.hillsFar, 0.0019, 0x1111);
+    drawHills(ctx, seed, WATER_Y - 225, 44, theme.hillsNear, 0.0025, 0x2222);
   } else {
-    drawHills(ctx, seed, 405, 62, theme.hillsFar, 0.0026, 0x1111);
-    drawHills(ctx, seed, 470, 48, theme.hillsNear, 0.0041, 0x2222);
+    drawHills(ctx, seed, WATER_Y - 320, 96, theme.hillsFar, 0.0014, 0x1111);
+    drawHills(ctx, seed, WATER_Y - 230, 72, theme.hillsNear, 0.0023, 0x2222);
   }
 
   const decorations = computeDecorations(terrain, seed, theme.id);
   for (const d of decorations) drawDecoration(ctx, d, theme.id);
 
   // Soft horizon haze
-  const haze = ctx.createLinearGradient(0, 320, 0, 530);
+  const hazeTop = WATER_Y - 390;
+  const haze = ctx.createLinearGradient(0, hazeTop, 0, hazeTop + 290);
   haze.addColorStop(0, 'rgba(255,255,255,0)');
   haze.addColorStop(0.5, theme.id === 'volcano' ? 'rgba(255,120,60,0.10)' : theme.id === 'arctic' ? 'rgba(210,238,255,0.12)' : 'rgba(255,255,255,0.10)');
   haze.addColorStop(1, 'rgba(255,255,255,0)');
   ctx.fillStyle = haze;
-  ctx.fillRect(0, 320, WORLD_WIDTH, 210);
+  ctx.fillRect(0, hazeTop, WORLD_WIDTH, 290);
 
   const bottom = ctx.createLinearGradient(0, WATER_Y - 50, 0, WORLD_HEIGHT);
   bottom.addColorStop(0, 'rgba(0,0,0,0)');

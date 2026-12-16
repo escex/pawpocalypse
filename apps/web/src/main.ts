@@ -6,6 +6,8 @@ import {
   POWER_MAX,
   POWER_MIN,
   TEAM_COLORS,
+  VIEW_HEIGHT,
+  VIEW_WIDTH,
   WATER_Y,
   WEAPONS,
   WEAPON_IDS,
@@ -14,20 +16,25 @@ import {
   WORLD_WIDTH,
   applyCarveOps,
   applyCollapseRuns,
+  buildActivationCycle,
   clamp,
   clampFuseFor,
   defaultFuseFor,
+  findActivationIndex,
   generateTerrain,
   getNextUnlockRound,
   getTheme,
   getWeaponsUnlockedAtRound,
   isWeaponId,
   isWeaponUnlocked,
+  minimapToWorld,
   normalizeAngle,
   sanitizeName,
   sanitizeSkins,
   teamColor,
+  upcomingActivations,
   weaponIndex,
+  worldToMinimap,
   type AimPayload,
   type CarveOp,
   type CatEventMessage,
@@ -151,7 +158,7 @@ class App implements GameSession {
   private lastTerrainRequest = 0;
 
   // Local aim & input
-  private localAim: LocalAim = { angleDeg: 45, power: 70, weapon: 'zooka', targetX: 640, targetY: 300, fuse: 2 };
+  private localAim: LocalAim = { angleDeg: 45, power: 70, weapon: 'zooka', targetX: WORLD_WIDTH / 2, targetY: WORLD_HEIGHT * 0.3, fuse: 2 };
   private localTurnKey = '';
   private keys = new Set<string>();
   private moveState = { left: false, right: false };
@@ -170,6 +177,9 @@ class App implements GameSession {
   private hazardsSig = '';
   private catSelectSig = '';
   private rosterSig = '';
+  private turnOrderSig = '';
+  private minimapRaf: number | null = null;
+  private minimapLastPaint = 0;
   private portraitKey = '';
   private gameOverSig = '';
   private gameOverSoundKey = '';
@@ -677,6 +687,7 @@ class App implements GameSession {
     this.hazardsSig = '';
     this.catSelectSig = '';
     this.rosterSig = '';
+    this.turnOrderSig = '';
     this.gameOverSig = '';
     this.gameOverSoundKey = '';
     this.hideGameOverlay();
@@ -1119,6 +1130,7 @@ class App implements GameSession {
     this.hazardsSig = '';
     this.catSelectSig = '';
     this.rosterSig = '';
+    this.turnOrderSig = '';
     this.portraitKey = '';
     this.localTurnKey = '';
     this.firePending = false;
@@ -1129,6 +1141,7 @@ class App implements GameSession {
     this.hideBanner();
     this.hideRoundBanner();
     this.ensureGameScene();
+    this.startMinimapLoop();
     if (this.localTerrain) {
       this.applyTerrainNow();
     } else {
@@ -1149,16 +1162,16 @@ class App implements GameSession {
     this.phaserGame = new Phaser.Game({
       type: Phaser.AUTO,
       parent: 'game-canvas',
-      width: WORLD_WIDTH,
-      height: WORLD_HEIGHT,
+      width: VIEW_WIDTH,
+      height: VIEW_HEIGHT,
       backgroundColor: '#0b0e1a',
       pixelArt: true,
       roundPixels: true,
       scale: {
         mode: Phaser.Scale.FIT,
         autoCenter: Phaser.Scale.CENTER_BOTH,
-        width: WORLD_WIDTH,
-        height: WORLD_HEIGHT,
+        width: VIEW_WIDTH,
+        height: VIEW_HEIGHT,
       },
       render: {
         antialias: false,
@@ -1192,6 +1205,7 @@ class App implements GameSession {
     this.phaserGame = null;
     this.scene = null;
     this.terrainAppliedKey = '';
+    this.stopMinimapLoop();
     setBattleSession(null);
   }
 
@@ -1253,7 +1267,7 @@ class App implements GameSession {
     const big = byId('turn-banner-big');
     big.textContent = active?.teamName ?? 'TEAM';
     big.style.color = active ? teamColor(active.colorIndex).light : '#ffd23f';
-    let sub = active ? `${active.name}${cat ? ` • ${cat.name}` : ''}` : '';
+    let sub = active ? `${active.name}${cat ? ` • CAT ${msg.activeCatIndex + 1}: ${cat.name}` : ''}` : '';
     if (msg.reason === 'timeout') sub += ' — TIME UP!';
     else if (msg.reason === 'skip') sub += ' — skipped turn';
     else if (msg.reason === 'eliminated') sub += ' — team eliminated';
@@ -1366,6 +1380,7 @@ class App implements GameSession {
     byId('hud-env-name').textContent = getTheme(state.theme).name.toUpperCase();
     const progressionRound = Math.max(1, state.progressionRound || 1);
     byId('hud-progression-round').textContent = String(progressionRound);
+    byId('hud-round').textContent = String(progressionRound);
     const nextUnlockRound = getNextUnlockRound(progressionRound);
     const nextUnlockEl = byId('hud-next-unlock');
     if (nextUnlockRound !== null) {
@@ -1377,17 +1392,20 @@ class App implements GameSession {
     const teamNameEl = byId('hud-active-team');
     const nameEl = byId('hud-active-name');
     const dotEl = byId('hud-active-dot');
+    const activeCatEl = byId('hud-active-cat');
     if (activePlayer) {
       const tc = teamColor(activePlayer.colorIndex);
       teamNameEl.textContent = activePlayer.teamName;
       teamNameEl.style.color = tc.hex;
       nameEl.textContent = activePlayer.name;
       dotEl.style.background = tc.hex;
+      activeCatEl.textContent = activeCat ? `CAT ${state.activeCatIndex + 1}: ${activeCat.name}` : `CAT ${state.activeCatIndex + 1}`;
     } else {
       teamNameEl.textContent = state.phase === 'gameover' ? 'Match over' : 'Waiting';
       teamNameEl.style.color = '#b9aed6';
       nameEl.textContent = '';
       dotEl.style.background = '#5a4a8a';
+      activeCatEl.textContent = '';
     }
 
     const timerEl = byId('hud-timer');
@@ -1437,6 +1455,8 @@ class App implements GameSession {
       teamLabel.textContent = panelPlayer.teamName;
       teamLabel.style.color = tc.hex;
       byId('hud-cat-name').textContent = panelCat.name;
+      const panelCatIndex = activePlayer ? state.activeCatIndex : 0;
+      byId('hud-cat-number').textContent = `CAT ${panelCatIndex + 1} OF ${panelPlayer.cats.length}`;
       const portraitKey = `${panelCat.skin}:${panelPlayer.colorIndex}`;
       if (portraitKey !== this.portraitKey) {
         this.portraitKey = portraitKey;
@@ -1471,8 +1491,9 @@ class App implements GameSession {
     (byId('btn-fire') as HTMLButtonElement).disabled = !isMyTurn;
     (byId('btn-skip') as HTMLButtonElement).disabled = !isMyTurn;
 
-    // Roster
+    // Roster & upcoming individual-cat activations
     this.renderRoster(state);
+    this.renderTurnOrder(state);
 
     // Resolve / grapple indicator
     const resolveEl = byId('resolve-indicator');
@@ -1553,9 +1574,10 @@ class App implements GameSession {
     }
   }
 
-  private renderCatSelect(activePlayer: PlayerState | undefined, activeCatIndex: number, isMyTurn: boolean): void {
+  private renderCatSelect(activePlayer: PlayerState | undefined, activeCatIndex: number, _isMyTurn: boolean): void {
+    // V3: individual cats are scheduled by the server rotation; this line-up is display-only.
     const sig = activePlayer
-      ? `${activePlayer.id}|${activeCatIndex}|${isMyTurn ? 1 : 0}|${activePlayer.cats.map((c) => `${c.name}:${c.alive ? 1 : 0}:${Math.round(c.hp)}`).join(',')}`
+      ? `${activePlayer.id}|${activeCatIndex}|${activePlayer.cats.map((c) => `${c.name}:${c.alive ? 1 : 0}:${Math.round(c.hp)}`).join(',')}`
       : 'none';
     if (sig === this.catSelectSig) return;
     this.catSelectSig = sig;
@@ -1564,17 +1586,9 @@ class App implements GameSession {
     if (!activePlayer) return;
     for (let i = 0; i < activePlayer.cats.length; i++) {
       const cat = activePlayer.cats[i];
-      const chip = makeEl('button', `cat-chip${i === activeCatIndex ? ' selected' : ''}${cat.alive ? '' : ' dead'}`) as HTMLButtonElement;
-      chip.type = 'button';
+      const chip = makeEl('div', `cat-chip${i === activeCatIndex ? ' selected' : ''}${cat.alive ? '' : ' dead'}`);
       chip.textContent = `${i + 1} ${cat.name}`;
-      chip.title = cat.alive ? `Switch to ${cat.name}` : `${cat.name} is out of the match`;
-      chip.disabled = !isMyTurn || !cat.alive;
-      chip.addEventListener('click', () => {
-        if (!cat.alive) return;
-        this.net.selectCat(i);
-        this.cancelPendingAim();
-        this.resetInput(true);
-      });
+      chip.title = i === activeCatIndex ? `${cat.name} is acting now` : `${cat.name} acts on its own scheduled turn`;
       el.appendChild(chip);
     }
   }
@@ -1625,7 +1639,7 @@ class App implements GameSession {
     const players: PlayerState[] = [];
     state.players.forEach((p) => players.push(p));
     players.sort((a, b) => a.order - b.order);
-    const sig = `${state.activePlayerId}|${players
+    const sig = `${state.activePlayerId}|${state.activeCatIndex}|${state.phase}|${players
       .map(
         (p) =>
           `${p.id}:${p.teamName}:${p.name}:${p.colorIndex}:${p.cats
@@ -1647,9 +1661,11 @@ class App implements GameSession {
       head.appendChild(makeEl('span', 'rt-player', p.id === this.localSessionId ? 'YOU' : p.name));
       team.appendChild(head);
       const cats = makeEl('div', 'roster-cats');
-      for (const c of p.cats) {
-        const catEl = makeEl('div', `roster-cat${c.alive ? '' : ' dead'}`);
-        catEl.appendChild(makeEl('div', 'rc-name', c.name));
+      for (let ci = 0; ci < p.cats.length; ci++) {
+        const c = p.cats[ci];
+        const isCurrent = state.phase === 'playing' && p.id === state.activePlayerId && ci === state.activeCatIndex;
+        const catEl = makeEl('div', `roster-cat${c.alive ? '' : ' dead'}${isCurrent ? ' current' : ''}`);
+        catEl.appendChild(makeEl('div', 'rc-name', `${ci + 1} ${c.name}`));
         const hpWrap = makeEl('div', 'roster-hp');
         const hpBar = makeEl('div');
         const hp = c.alive ? Math.max(0, Math.min(100, c.hp)) : 0;
@@ -1662,6 +1678,181 @@ class App implements GameSession {
       team.appendChild(cats);
       el.appendChild(team);
     }
+  }
+
+  private renderTurnOrder(state: RoomState): void {
+    const players: PlayerState[] = [];
+    state.players.forEach((p) => players.push(p));
+    players.sort((a, b) => a.order - b.order);
+    const sig = `${state.phase}|${state.activePlayerId}|${state.activeCatIndex}|${players
+      .map((p) => `${p.id}:${p.teamName}:${p.colorIndex}:${p.cats.map((c) => `${c.name}:${c.alive ? 1 : 0}:${c.hp}`).join(',')}`)
+      .join(';')}`;
+    if (sig === this.turnOrderSig) return;
+    this.turnOrderSig = sig;
+    const el = byId('hud-turn-order');
+    el.innerHTML = '';
+    if (state.phase === 'gameover') {
+      el.appendChild(makeEl('div', 'turn-order-chip', 'MATCH OVER'));
+      return;
+    }
+    const cycle = buildActivationCycle(players.map((p) => p.id));
+    const isAlive = (pid: string, catIdx: number): boolean => {
+      const p = state.players.get(pid);
+      const c = p?.cats[catIdx];
+      return !!p && !!c && c.alive && c.hp > 0;
+    };
+    const activeIndex = state.activePlayerId ? findActivationIndex(cycle, state.activePlayerId, state.activeCatIndex) : -1;
+    const entries: Array<{ slot: (typeof cycle)[number]; now: boolean }> = [];
+    if (activeIndex >= 0 && isAlive(cycle[activeIndex].playerId, cycle[activeIndex].catIndex)) {
+      entries.push({ slot: cycle[activeIndex], now: true });
+    }
+    for (const slot of upcomingActivations(cycle, activeIndex, isAlive, 4 - entries.length)) {
+      entries.push({ slot, now: false });
+    }
+    if (entries.length === 0) {
+      el.appendChild(makeEl('div', 'turn-order-chip', 'NO CATS LEFT'));
+      return;
+    }
+    for (const { slot, now } of entries) {
+      const p = state.players.get(slot.playerId);
+      const cat = p?.cats[slot.catIndex];
+      if (!p || !cat) continue;
+      const chip = makeEl('div', `turn-order-chip${now ? ' now' : ''}`);
+      const dot = makeEl('span', 'to-dot');
+      dot.style.setProperty('--team-color', teamColor(p.colorIndex).hex);
+      dot.style.background = teamColor(p.colorIndex).hex;
+      chip.appendChild(dot);
+      chip.appendChild(makeEl('span', 'to-cat', `${now ? 'NOW' : 'NEXT'} · CAT ${slot.catIndex + 1}`));
+      chip.appendChild(makeEl('span', 'to-team', `${cat.name} — ${p.teamName}`));
+      chip.title = `${p.teamName} · Cat ${slot.catIndex + 1}: ${cat.name}`;
+      el.appendChild(chip);
+    }
+  }
+
+  private startMinimapLoop(): void {
+    this.stopMinimapLoop();
+    const step = (now: number): void => {
+      if (this.screen !== 'game' || !this.phaserGame) {
+        this.minimapRaf = null;
+        return;
+      }
+      if (now - this.minimapLastPaint >= 80) {
+        this.minimapLastPaint = now;
+        this.drawMinimap();
+      }
+      this.minimapRaf = requestAnimationFrame(step);
+    };
+    this.minimapRaf = requestAnimationFrame(step);
+  }
+
+  private stopMinimapLoop(): void {
+    if (this.minimapRaf !== null) {
+      cancelAnimationFrame(this.minimapRaf);
+      this.minimapRaf = null;
+    }
+  }
+
+  private drawMinimap(): void {
+    const state = this.roomState;
+    const terrain = this.localTerrain;
+    const scene = this.scene;
+    if (!state || !terrain || !scene) return;
+    const canvas = document.getElementById('hud-minimap') as HTMLCanvasElement | null;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const mw = canvas.width;
+    const mh = canvas.height;
+    const img = ctx.createImageData(mw, mh);
+    const data = img.data;
+    const theme = getTheme(state.theme);
+    const hexRgb = (hex: string): [number, number, number] => {
+      const clean = hex.startsWith('#') ? hex.slice(1) : hex;
+      return [parseInt(clean.slice(0, 2), 16) || 0, parseInt(clean.slice(2, 4), 16) || 0, parseInt(clean.slice(4, 6), 16) || 0];
+    };
+    const matColors: Array<[number, number, number]> = [];
+    matColors[1] = hexRgb(theme.materials[1]?.base ?? theme.dirt);
+    matColors[2] = hexRgb(theme.materials[2]?.base ?? theme.dirtDark);
+    matColors[3] = hexRgb(theme.materials[3]?.base ?? theme.rock);
+    matColors[4] = hexRgb(theme.materials[4]?.base ?? '#bfeaff');
+    matColors[5] = hexRgb(theme.materials[5]?.base ?? '#9a6a3c');
+    matColors[6] = hexRgb(theme.materials[6]?.base ?? '#8f97a6');
+    const water = hexRgb(theme.waterDeep);
+    const bg = hexRgb('#121026');
+    const worldW = terrain.width;
+    const worldH = terrain.height;
+    for (let py = 0; py < mh; py++) {
+      const wy = Math.min(worldH - 1, Math.floor(((py + 0.5) / mh) * worldH));
+      for (let px = 0; px < mw; px++) {
+        const wx = Math.min(worldW - 1, Math.floor(((px + 0.5) / mw) * worldW));
+        const i = (py * mw + px) * 4;
+        if (terrain.get(wx, wy) === 1) {
+          const c = matColors[terrain.getMaterial(wx, wy)] ?? matColors[1];
+          data[i] = c[0];
+          data[i + 1] = c[1];
+          data[i + 2] = c[2];
+          data[i + 3] = 255;
+        } else if (wy >= WATER_Y) {
+          data[i] = water[0];
+          data[i + 1] = water[1];
+          data[i + 2] = water[2];
+          data[i + 3] = 220;
+        } else {
+          data[i] = bg[0];
+          data[i + 1] = bg[1];
+          data[i + 2] = bg[2];
+          data[i + 3] = 190;
+        }
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+
+    // Destructible props / hazard markers
+    state.props.forEach((p) => {
+      const m = worldToMinimap(p.x, p.y, mw, mh, worldW, worldH);
+      ctx.fillStyle = p.kind === 'barrel' || p.kind === 'boomcrate' ? '#ffd23f' : p.kind === 'rock' ? '#9aa3b8' : '#c4915a';
+      ctx.fillRect(Math.round(m.x) - 1, Math.round(m.y) - 1, 3, 3);
+    });
+    state.hazards.forEach((h) => {
+      const m = worldToMinimap(h.x, h.y, mw, mh, worldW, worldH);
+      ctx.beginPath();
+      if (h.kind === 'cloud') {
+        ctx.fillStyle = 'rgba(165,107,216,0.55)';
+        ctx.arc(m.x, m.y, Math.max(3, (h.radius / worldW) * mw), 0, Math.PI * 2);
+      } else if (h.kind === 'fire') {
+        ctx.fillStyle = 'rgba(255,122,42,0.85)';
+        ctx.arc(m.x, m.y, Math.max(2.5, (h.radius / worldW) * mw), 0, Math.PI * 2);
+      } else {
+        ctx.fillStyle = '#ff5d73';
+        ctx.arc(m.x, m.y, 2.5, 0, Math.PI * 2);
+      }
+      ctx.fill();
+    });
+
+    // Surviving individual cats + active ring
+    state.players.forEach((p) => {
+      const tc = teamColor(p.colorIndex);
+      p.cats.forEach((c, ci) => {
+        if (!c.alive) return;
+        const m = worldToMinimap(c.x, c.y - 10, mw, mh, worldW, worldH);
+        const isActive = state.phase === 'playing' && p.id === state.activePlayerId && ci === state.activeCatIndex;
+        ctx.fillStyle = tc.hex;
+        ctx.fillRect(Math.round(m.x) - 2, Math.round(m.y) - 2, 5, 5);
+        if (isActive) {
+          ctx.strokeStyle = '#fff3b8';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(Math.round(m.x) - 4, Math.round(m.y) - 4, 9, 9);
+        }
+      });
+    });
+
+    // Current camera viewport rectangle
+    const rect = scene.getViewportWorldRect();
+    const tl = worldToMinimap(rect.x, rect.y, mw, mh, worldW, worldH);
+    const br = worldToMinimap(rect.x + rect.width, rect.y + rect.height, mw, mh, worldW, worldH);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(Math.round(tl.x) + 0.5, Math.round(tl.y) + 0.5, Math.max(4, Math.round(br.x - tl.x)), Math.max(3, Math.round(br.y - tl.y)));
   }
 
   private renderGameOver(state: RoomState): void {
@@ -1747,6 +1938,28 @@ class App implements GameSession {
     byId('btn-fire').addEventListener('click', () => this.doFire());
     byId('btn-skip').addEventListener('click', () => this.doSkip());
     byId('btn-fuse').addEventListener('click', () => this.cycleFuse());
+    byId('btn-camera-reset').addEventListener('click', () => {
+      this.sound.click();
+      this.scene?.resetCamera();
+    });
+    const minimap = byId<HTMLCanvasElement>('hud-minimap');
+    minimap.addEventListener('click', (e) => {
+      if (!this.scene) return;
+      const rect = minimap.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const mx = ((e.clientX - rect.left) / rect.width) * minimap.width;
+      const my = ((e.clientY - rect.top) / rect.height) * minimap.height;
+      const world = minimapToWorld(mx, my, minimap.width, minimap.height);
+      this.scene.focusWorldPoint(world.x, world.y);
+    });
+    window.addEventListener('keydown', (e) => {
+      if (e.key.toLowerCase() !== 'c') return;
+      if (this.screen !== 'game') return;
+      const t = e.target as HTMLElement | null;
+      if (t && ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName)) return;
+      if (this.anyModalOpen()) return;
+      this.scene?.resetCamera();
+    });
     byId('btn-game-leave').addEventListener('click', () => {
       this.openConfirm('Leave room?', 'If a match is in progress, your team will be eliminated and you will return to the main menu.', 'Leave', () => void this.leaveRoom());
     });

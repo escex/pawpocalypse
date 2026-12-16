@@ -1,13 +1,22 @@
 import Phaser from 'phaser';
 import {
+  CAMERA_ACTION_SPEED,
+  CAMERA_BASE_ZOOM,
+  CAMERA_FOLLOW_SPEED,
+  CAMERA_ZOOM_SPEED,
   CAT_HEIGHT,
   CAT_MAX_HP,
   SIM_DT,
+  VIEW_HEIGHT,
+  VIEW_WIDTH,
   WATER_Y,
   WORLD_HEIGHT,
   WORLD_WIDTH,
   applyCollapseRuns,
   carveCircle,
+  clampCameraView,
+  followTarget,
+  frameAction,
   getCatSkin,
   getMuzzle,
   getTheme,
@@ -15,7 +24,14 @@ import {
   isWeaponId,
   mulberry32,
   previewTrajectory,
+  quantizeZoom,
+  smoothCamera,
   teamColor,
+  viewportWorldRect,
+  zoomByWheel,
+  type CameraView,
+  type ViewportRect,
+  type WorldBox,
   WEAPONS,
   type CarveOp,
   type CatEventMessage,
@@ -177,6 +193,8 @@ interface GrappleRope {
   y: number;
 }
 
+const CAT_VISUAL_SCALE = 0.78;
+
 function hexToNum(hex: string): number {
   return parseInt(hex.replace('#', ''), 16) || 0xffffff;
 }
@@ -286,6 +304,18 @@ export class BattleScene extends Phaser.Scene {
   private grappleRope: GrappleRope | null = null;
   private turnTime = 0;
 
+  // V3 dynamic camera (local to this client; never touches authoritative state)
+  private camRaw: CameraView = { x: WORLD_WIDTH / 2, y: WORLD_HEIGHT / 2, zoom: CAMERA_BASE_ZOOM };
+  private camTarget: CameraView = { x: WORLD_WIDTH / 2, y: WORLD_HEIGHT / 2, zoom: CAMERA_BASE_ZOOM };
+  private camApplied: CameraView = { x: WORLD_WIDTH / 2, y: WORLD_HEIGHT / 2, zoom: CAMERA_BASE_ZOOM };
+  private userZoom = CAMERA_BASE_ZOOM;
+  private cameraManual = false;
+  private cameraPanning = false;
+  private lastPanX = 0;
+  private lastPanY = 0;
+  private lastActiveRef = '';
+  private cameraPrevPhase = '';
+
   constructor() {
     super('battle');
   }
@@ -315,21 +345,50 @@ export class BattleScene extends Phaser.Scene {
     this.previewG = this.add.graphics().setDepth(10);
     this.worldG = this.add.graphics().setDepth(11);
 
-    // Frame the 1280x720 world so the DOM HUD never hides the waterline.
+    // The camera looks into the large world through a fixed 1280x720 logical viewport.
     const cam = this.cameras.main;
-    cam.setZoom(0.78);
-    cam.centerOn(620, 423);
+    cam.setBounds(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+    this.applyCameraView(clampCameraView({ x: WORLD_WIDTH / 2, y: WORLD_HEIGHT / 2, zoom: CAMERA_BASE_ZOOM }));
     const frame = this.add.graphics().setDepth(1);
     frame.lineStyle(8, 0x4a3a78, 1);
     frame.strokeRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
     frame.lineStyle(3, 0x0d091c, 1);
     frame.strokeRect(-1.5, -1.5, WORLD_WIDTH + 3, WORLD_HEIGHT + 3);
 
+    this.input.mouse?.disableContextMenu();
     this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
+      if (this.cameraPanning) {
+        const dx = pointer.x - this.lastPanX;
+        const dy = pointer.y - this.lastPanY;
+        this.lastPanX = pointer.x;
+        this.lastPanY = pointer.y;
+        this.panCameraByScreenDelta(dx, dy);
+        return;
+      }
       getBattleSession()?.onPointerMove(pointer.worldX, pointer.worldY);
     });
-    this.input.on('wheel', (_pointer: Phaser.Input.Pointer, _objects: unknown, _dx: number, dy: number) => {
-      getBattleSession()?.onWheel(dy);
+    this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      if (pointer.rightButtonDown() || pointer.middleButtonDown()) {
+        this.cameraPanning = true;
+        this.cameraManual = true;
+        this.lastPanX = pointer.x;
+        this.lastPanY = pointer.y;
+        (pointer.event as unknown as { preventDefault?: () => void })?.preventDefault?.();
+      }
+    });
+    const stopPan = () => {
+      this.cameraPanning = false;
+    };
+    this.input.on('pointerup', stopPan);
+    this.input.on('pointerupoutside', stopPan);
+    this.input.on('wheel', (pointer: Phaser.Input.Pointer, _objects: unknown, _dx: number, dy: number) => {
+      const ev = pointer.event as unknown as { shiftKey?: boolean; preventDefault?: () => void } | undefined;
+      if (ev?.shiftKey) {
+        getBattleSession()?.onWheel(dy);
+      } else {
+        this.zoomCameraByWheel(dy);
+        ev?.preventDefault?.();
+      }
     });
 
     this.lastPhase = '';
@@ -339,6 +398,169 @@ export class BattleScene extends Phaser.Scene {
 
   isBooted(): boolean {
     return this.booted;
+  }
+
+  // ---------------------------------------------------------------------------
+  // V3 camera controls & queries (independent per client)
+  // ---------------------------------------------------------------------------
+
+  private applyCameraView(view: CameraView): void {
+    const applied = clampCameraView({
+      x: Math.round(view.x),
+      y: Math.round(view.y),
+      zoom: quantizeZoom(view.zoom),
+    });
+    this.camApplied = applied;
+    const cam = this.cameras.main;
+    cam.setZoom(applied.zoom);
+    cam.centerOn(applied.x, applied.y);
+  }
+
+  private panCameraByScreenDelta(dx: number, dy: number): void {
+    const z = this.camRaw.zoom;
+    const next = clampCameraView({ x: this.camRaw.x - dx / z, y: this.camRaw.y - dy / z, zoom: this.camRaw.zoom });
+    this.camRaw = next;
+    this.camTarget = next;
+    this.applyCameraView(next);
+  }
+
+  zoomCameraByWheel(deltaY: number): void {
+    this.userZoom = zoomByWheel(this.userZoom, deltaY);
+    if (this.cameraManual) {
+      this.camTarget = clampCameraView({ x: this.camTarget.x, y: this.camTarget.y, zoom: this.userZoom });
+    } else {
+      this.camTarget = clampCameraView({ x: this.camTarget.x, y: this.camTarget.y, zoom: this.userZoom });
+    }
+  }
+
+  /** Minimap click: move the camera to a world point and pause auto-follow until reset/action. */
+  focusWorldPoint(worldX: number, worldY: number): void {
+    this.cameraManual = true;
+    this.camTarget = clampCameraView({ x: worldX, y: worldY, zoom: this.userZoom });
+  }
+
+  /** Reset camera to the active cat and restore the default zoom/follow mode. */
+  resetCamera(): void {
+    this.cameraManual = false;
+    this.cameraPanning = false;
+    this.userZoom = CAMERA_BASE_ZOOM;
+    const active = this.getActiveCameraPoint();
+    if (active) {
+      this.camTarget = clampCameraView({ x: active.x, y: active.y, zoom: this.userZoom });
+    } else {
+      this.camTarget = clampCameraView({ x: this.camTarget.x, y: this.camTarget.y, zoom: this.userZoom });
+    }
+  }
+
+  /** Current visible world rectangle (used to draw the minimap viewport indicator). */
+  getViewportWorldRect(): ViewportRect {
+    return viewportWorldRect(this.camApplied, VIEW_WIDTH, VIEW_HEIGHT, WORLD_WIDTH, WORLD_HEIGHT);
+  }
+
+  getCameraView(): CameraView {
+    return { ...this.camApplied };
+  }
+
+  private getActiveCameraPoint(): { x: number; y: number } | null {
+    const state = getBattleSession()?.getState();
+    if (!state) return null;
+    let visual = this.cats.get(`${state.activePlayerId}#${state.activeCatIndex}`);
+    if (!visual && state.phase === 'gameover') {
+      const winner = state.players.get(state.winnerId);
+      if (winner) {
+        for (let i = 0; i < winner.cats.length; i++) {
+          const v = this.cats.get(`${winner.id}#${i}`);
+          if (v && v.alive) {
+            visual = v;
+            break;
+          }
+        }
+      }
+    }
+    if (!visual) return null;
+    return { x: visual.renderX, y: visual.renderY - 20 };
+  }
+
+  private updateCamera(state: RoomState, dt: number): void {
+    const phase = state.phase;
+    const activeRef = state.activePlayerId ? `${state.activePlayerId}#${state.activeCatIndex}` : '';
+    const activePoint = this.getActiveCameraPoint();
+
+    if (activeRef && activeRef !== this.lastActiveRef) {
+      this.cameraManual = false;
+      this.lastActiveRef = activeRef;
+      this.userZoom = clampCameraView({ x: 0, y: 0, zoom: this.userZoom }).zoom;
+      if (activePoint) {
+        this.camTarget = clampCameraView({ x: activePoint.x, y: activePoint.y, zoom: this.userZoom });
+        if (this.cameraPrevPhase === '') {
+          // First framing of a new match snaps directly; later turns smoothly transition.
+          this.camRaw = this.camTarget;
+        }
+      }
+    }
+    // When an action resolves, return to the active character.
+    if (this.cameraPrevPhase === 'resolving' && phase !== 'resolving') {
+      this.cameraManual = false;
+      this.camTarget = clampCameraView({ x: this.camTarget.x, y: this.camTarget.y, zoom: this.userZoom });
+    }
+    this.cameraPrevPhase = phase;
+
+    if (this.cameraManual) {
+      this.camTarget = clampCameraView({ x: this.camTarget.x, y: this.camTarget.y, zoom: this.userZoom });
+      this.camRaw = smoothCamera(this.camRaw, this.camTarget, dt, { posSpeed: 8, zoomSpeed: CAMERA_ZOOM_SPEED });
+      this.applyCameraView(this.camRaw);
+      return;
+    }
+
+    const focus = activePoint ?? { x: WORLD_WIDTH / 2, y: WORLD_HEIGHT / 2 };
+    if (this.playback && phase === 'resolving') {
+      const bounds = this.computeActionBounds(focus);
+      const target = frameAction(bounds, focus, {
+        userZoom: this.userZoom,
+        viewportW: VIEW_WIDTH,
+        viewportH: VIEW_HEIGHT,
+        padding: 140,
+      });
+      this.camTarget = target;
+      this.camRaw = smoothCamera(this.camRaw, target, dt, {
+        posSpeed: CAMERA_ACTION_SPEED,
+        zoomSpeed: CAMERA_ZOOM_SPEED,
+      });
+    } else {
+      const target = followTarget(this.camRaw, focus, this.userZoom, {
+        viewportW: VIEW_WIDTH,
+        viewportH: VIEW_HEIGHT,
+      });
+      this.camTarget = target;
+      this.camRaw = smoothCamera(this.camRaw, target, dt, {
+        posSpeed: CAMERA_FOLLOW_SPEED,
+        zoomSpeed: 2.6,
+      });
+    }
+    this.applyCameraView(this.camRaw);
+  }
+
+  /** World-space bounds of the current playback action + active cat. */
+  private computeActionBounds(active: { x: number; y: number }): WorldBox {
+    const bounds: WorldBox = { minX: active.x, maxX: active.x, minY: active.y, maxY: active.y };
+    const add = (x: number, y: number, pad = 0): void => {
+      bounds.minX = Math.min(bounds.minX, x - pad);
+      bounds.maxX = Math.max(bounds.maxX, x + pad);
+      bounds.minY = Math.min(bounds.minY, y - pad);
+      bounds.maxY = Math.max(bounds.maxY, y + pad);
+    };
+    const pb = this.playback;
+    if (!pb) return bounds;
+    const cur = pb.cur;
+    for (const pt of pb.tracks) {
+      const pos = sampleProjectileTrack(pt.track, cur);
+      if (pos) add(pos.x, pos.y, 26);
+    }
+    for (const ev of pb.outcome.explosions ?? []) {
+      if (ev.t <= cur && cur - ev.t <= 0.75) add(ev.x, ev.y, Math.max(24, ev.radius * 0.55));
+    }
+    for (const pos of this.overrides.values()) add(pos.x, pos.y, 30);
+    return bounds;
   }
 
   // ---------------------------------------------------------------------------
@@ -379,6 +601,15 @@ export class BattleScene extends Phaser.Scene {
     this.cloudTex.refresh();
     this.terrainTex.refresh();
     this.initWeather();
+    // Reset the local camera for the new match; the first update snaps to the first active cat.
+    this.userZoom = CAMERA_BASE_ZOOM;
+    this.cameraManual = false;
+    this.cameraPanning = false;
+    this.lastActiveRef = '';
+    this.cameraPrevPhase = '';
+    this.camRaw = clampCameraView({ x: WORLD_WIDTH / 2, y: WORLD_HEIGHT / 2, zoom: CAMERA_BASE_ZOOM });
+    this.camTarget = { ...this.camRaw };
+    this.applyCameraView(this.camRaw);
     this.lastPhase = 'playing';
     this.ready = true;
   }
@@ -394,7 +625,7 @@ export class BattleScene extends Phaser.Scene {
 
   private initWeather(): void {
     const rng = mulberry32((this.matchSeed ^ 0x5eed) >>> 0);
-    const count = 42;
+    const count = 86;
     const kind = this.theme.weather;
     const palette: Record<string, number[]> = {
       petals: [0xffb7d5, 0xffd9e8, 0xa6ef6e, 0xffffff],
@@ -446,11 +677,15 @@ export class BattleScene extends Phaser.Scene {
     const team = teamColor(colorIndex);
     if (!v) {
       const phase = (catIndex * 1.7 + playerId.length * 0.61) % 6.28;
-      const sprite = this.add.image(x, y, catTextureKey(skin.id, colorIndex)).setOrigin(0.5, 48 / 52).setDepth(5);
+      const sprite = this.add
+        .image(x, y, catTextureKey(skin.id, colorIndex))
+        .setOrigin(0.5, 48 / 52)
+        .setScale(CAT_VISUAL_SCALE)
+        .setDepth(5);
       const label = this.add
-        .text(x, y - 74, name, {
+        .text(x, y - 58, name, {
           fontFamily: 'Trebuchet MS, Verdana, sans-serif',
-          fontSize: '13px',
+          fontSize: '12px',
           fontStyle: 'bold',
           color: team.hex,
           stroke: '#0b0718',
@@ -458,7 +693,12 @@ export class BattleScene extends Phaser.Scene {
         })
         .setOrigin(0.5, 0.5)
         .setDepth(12);
-      const grave = this.add.image(x, y, graveTextureKey(colorIndex)).setOrigin(0.5, 0.88).setDepth(4).setVisible(false);
+      const grave = this.add
+        .image(x, y, graveTextureKey(colorIndex))
+        .setOrigin(0.5, 0.88)
+        .setScale(0.85)
+        .setDepth(4)
+        .setVisible(false);
       v = {
         ref,
         playerId,
@@ -543,6 +783,9 @@ export class BattleScene extends Phaser.Scene {
       ragdollsDone: 0,
     };
     for (const id of outcome.hazardRemoves ?? []) this.playbackRemovedMines.add(id);
+    // Firing takes over the local camera to follow the shot; manual pans are cancelled.
+    this.cameraManual = false;
+    this.cameraPanning = false;
     const weaponId = outcome.weaponId;
     if (typeof weaponId === 'string' && isWeaponId(weaponId)) {
       getBattleSession()?.sound.shoot(weaponId);
@@ -839,7 +1082,25 @@ export class BattleScene extends Phaser.Scene {
         this.setCatExpression(v, 'hurt');
         v.hurtUntil = performance.now() + 360;
       }
-      if (ev.amount > 0) this.spawnPopup(v ? v.renderX : ev.x, v ? v.renderY - 44 : ev.y, `-${ev.amount}`, '#ffd23f');
+      if (ev.amount > 0) this.spawnPopup(v ? v.renderX : ev.x, v ? v.renderY - 36 : ev.y, `-${ev.amount}`, '#ffd23f');
+      if (ev.killed) {
+        this.sfx()?.death();
+        this.markDead(ev.catRef, ev.x, ev.y + CAT_HEIGHT / 2);
+      }
+    } else if (ev.kind === 'impact') {
+      // Hard landing / cliff slam: dust burst, heavy tint and a meaty popup.
+      this.sfx()?.ragdollThud();
+      if (v) {
+        this.spawnBurst(v.renderX, v.renderY, 10, [this.theme.particle, '#d8c8a8', '#8a6a4a', '#ffffff'], 150, 0.5, 4, -50);
+        v.sprite.setTint(0xffb0a0).setTintMode(Phaser.TintModes.FILL);
+        const spr = v.sprite;
+        this.time.delayedCall(150, () => {
+          if (spr && spr.active) spr.clearTint();
+        });
+        this.setCatExpression(v, 'hurt');
+        v.hurtUntil = performance.now() + 420;
+      }
+      if (ev.amount > 0) this.spawnPopup(v ? v.renderX : ev.x, v ? v.renderY - 36 : ev.y, `-${ev.amount}`, '#ffb347');
       if (ev.killed) {
         this.sfx()?.death();
         this.markDead(ev.catRef, ev.x, ev.y + CAT_HEIGHT / 2);
@@ -905,7 +1166,7 @@ export class BattleScene extends Phaser.Scene {
       .image(ev.x, ev.y, catTextureKey(v.skinId, v.colorIndex, 'ko'))
       .setOrigin(0.5, 48 / 52)
       .setDepth(8.5)
-      .setScale(1.05);
+      .setScale(CAT_VISUAL_SCALE * 1.15);
     this.ragdolls.push({
       ref: ev.catRef,
       img,
@@ -921,7 +1182,7 @@ export class BattleScene extends Phaser.Scene {
       seed: ev.seed,
       bounces: 0,
     });
-    this.deadPositions.set(ev.catRef, { x: ev.x, y: ev.y + 18 });
+    this.deadPositions.set(ev.catRef, { x: ev.x, y: ev.y + 12 });
   }
 
   private spawnPopup(x: number, y: number, text: string, color: string): void {
@@ -1007,6 +1268,7 @@ export class BattleScene extends Phaser.Scene {
     if (this.playback) this.advancePlayback(state, performance.now());
     this.updateRagdolls(dt);
     this.updateCats(state, time, dt);
+    this.updateCamera(state, dt);
     this.drawWorld(state, session, time);
     this.drawPreview(state, session, time);
     this.drawHazards(state, time);
@@ -1116,9 +1378,9 @@ export class BattleScene extends Phaser.Scene {
       r.x += r.vx * dt;
       r.y += r.vy * dt;
       r.angle += r.spin * dt;
-      // terrain collision near the lower body
+      // terrain collision near the lower body (V3 smaller sprite)
       const footX = r.x;
-      const footY = r.y + 16;
+      const footY = r.y + 12;
       let bounced = false;
       if (this.terrainGrid.isSolid(footX, footY)) {
         const ex = 3;
@@ -1145,11 +1407,11 @@ export class BattleScene extends Phaser.Scene {
           r.settled = true;
           r.vy = 0;
           r.vx = 0;
-          this.deadPositions.set(r.ref, { x: r.x, y: r.y + 18 });
+          this.deadPositions.set(r.ref, { x: r.x, y: r.y + 12 });
           const cv = this.cats.get(r.ref);
           if (cv) {
             cv.renderX = r.x;
-            cv.renderY = r.y + 18;
+            cv.renderY = r.y + 12;
           }
         }
       }
@@ -1159,7 +1421,7 @@ export class BattleScene extends Phaser.Scene {
       }
       if (r.age > 2.4 && !r.settled) {
         r.settled = true;
-        this.deadPositions.set(r.ref, { x: r.x, y: Math.min(r.y + 18, WORLD_HEIGHT - 20) });
+        this.deadPositions.set(r.ref, { x: r.x, y: Math.min(r.y + 12, WORLD_HEIGHT - 20) });
       }
       r.img.setPosition(r.x, r.y);
       r.img.setRotation((r.angle * Math.PI) / 180);
@@ -1239,13 +1501,16 @@ export class BattleScene extends Phaser.Scene {
       else if (performance.now() < v.hurtUntil) this.setCatExpression(v, 'hurt');
       else this.setCatExpression(v, 'normal');
 
-      const lift = v.catIndex === 1 ? 20 : 0;
+      const lift = v.catIndex === 1 ? 14 : 0;
       const x = Math.round(v.renderX * 2) / 2;
       const y = Math.round((v.renderY + bob) * 2) / 2;
       v.sprite.setPosition(x, y);
       v.sprite.setFlipX(v.facing === -1);
       v.sprite.setRotation((v.angle * Math.PI) / 180);
-      v.label.setPosition(Math.round(v.renderX), Math.round(v.renderY) - 74 - lift);
+      // Cosmetic flight/impact squash & stretch on top of the smaller V3 sprite scale.
+      const flightStretch = override || pb ? Math.min(1, Math.max(0, (speed - 240) / 700)) : 0;
+      v.sprite.setScale(CAT_VISUAL_SCALE * (1 - flightStretch * 0.06), CAT_VISUAL_SCALE * (1 + flightStretch * 0.1));
+      v.label.setPosition(Math.round(v.renderX), Math.round(v.renderY) - 58 - lift);
     });
     void activePlayer;
   }
@@ -1257,11 +1522,11 @@ export class BattleScene extends Phaser.Scene {
     // Health bars + cat names for living cats
     this.cats.forEach((v) => {
       if (!v.alive || this.deadRefs.has(v.ref)) return;
-      const w = 38;
-      const h = 6;
-      const lift = v.catIndex === 1 ? 20 : 0;
+      const w = 34;
+      const h = 5;
+      const lift = v.catIndex === 1 ? 14 : 0;
       const x = Math.round(v.renderX - w / 2);
-      const y = Math.round(v.renderY) - 58 - lift;
+      const y = Math.round(v.renderY) - 46 - lift;
       const pct = Math.max(0, Math.min(1, v.hp / CAT_MAX_HP));
       g.fillStyle(0x0b0718, 0.85);
       g.fillRect(x - 1, y - 1, w + 2, h + 2);
@@ -1310,19 +1575,19 @@ export class BattleScene extends Phaser.Scene {
     const activeVisual = this.cats.get(activeRef);
 
     if (activeVisual && activeCat && activeCat.alive && !this.deadRefs.has(activeRef)) {
-      const bob = Math.abs(Math.sin(performance.now() * 0.006)) * 5;
-      const activeLift = activeVisual.catIndex === 1 ? 20 : 0;
+      const bob = Math.abs(Math.sin(performance.now() * 0.006)) * 4;
+      const activeLift = activeVisual.catIndex === 1 ? 14 : 0;
       const ax = Math.round(activeVisual.renderX);
-      const ay = Math.round(activeVisual.renderY) - 98 - activeLift - bob;
+      const ay = Math.round(activeVisual.renderY) - 76 - activeLift - bob;
       g.fillStyle(0xffd23f, 1);
-      g.fillTriangle(ax - 13, ay - 15, ax + 13, ay - 15, ax, ay);
+      g.fillTriangle(ax - 10, ay - 13, ax + 10, ay - 13, ax, ay);
       g.fillStyle(0x0b0718, 1);
-      g.fillTriangle(ax - 6, ay - 12, ax + 6, ay - 12, ax, ay - 5);
+      g.fillTriangle(ax - 5, ay - 10, ax + 5, ay - 10, ax, ay - 4);
       g.fillStyle(0xffd23f, 1);
-      g.fillTriangle(ax - 5, ay - 11, ax + 5, ay - 11, ax, ay - 6);
+      g.fillTriangle(ax - 4, ay - 9, ax + 4, ay - 9, ax, ay - 5);
       const pulse = 0.35 + 0.25 * Math.sin(performance.now() * 0.006);
       g.lineStyle(2, 0xffd23f, pulse);
-      g.strokeEllipse(Math.round(activeVisual.renderX), Math.round(activeVisual.renderY) - 1, 44, 12);
+      g.strokeEllipse(Math.round(activeVisual.renderX), Math.round(activeVisual.renderY) - 1, 34, 10);
     }
 
     const preview = session.getPreview();
