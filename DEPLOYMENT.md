@@ -191,7 +191,7 @@ Notes:
 1. Open the deployed URL and enter a nickname.
 2. Click **Create Private Game**. The lobby shows a 4-character room code and buttons **Copy Code** / **Copy Invite Link**.
 3. Send the invite link (or code) to 1–3 friends. Each opens it, enters a nickname, clicks **Join Room**, picks cats/team colour/team name, and clicks **Ready Up**.
-4. The host picks a map theme (or Random) and clicks **Start Match** once everyone is ready.
+4. The host picks an environment (or Random; the lobby shows a live map preview) and clicks **Start Match** once everyone is ready.
 5. Play; use **Rematch** for a fresh map with the same players or **Return to Lobby**.
 
 Health check: `GET https://<backend>/health` should return HTTP 200 with `{"ok":true,"service":"pawpocalypse",...}`.
@@ -215,5 +215,5 @@ Health check: `GET https://<backend>/health` should return HTTP 200 with `{"ok":
 - **State/rooms are in memory.** Restarting the server ends active rooms. Reconnection tokens and held seats only last 90 seconds and only on the same process.
 - **Single instance** is required for the default in-memory driver/presence. Horizontal scaling would require `RedisDriver` + `RedisPresence` and WebSocket affinity; not needed for private friend matches.
 - **Room capacity**: 4 players; 3 cats each. Rooms auto-dispose when the last client leaves. Codes are 4 characters from a 32-symbol alphabet (no `0/O/1/I`), registered via Presence and freed on dispose. They are private/unlisted, not password-protected.
-- **Security posture**: no user accounts by design; all gameplay actions are validated server-side; names/team names/inputs sanitized; message rate limited (90/s); no HTML injection (DOM built with textContent); origin allowlist optional. Use HTTPS in production.
+- **Security posture**: no user accounts by design; all gameplay actions are validated server-side (including weapon unlocks, ammo, fuse, grapple and round progression); names/team names/inputs sanitized; message rate limited (120/s); no HTML injection (DOM built with textContent); origin allowlist optional. Use HTTPS in production.
 - **Cost**: no database, no object storage, no third-party APIs, no paid assets. A single free/cheap Node web service is sufficient. Bandwidth is small: 20 Hz state patches of a few hundred bytes plus one-shot shot outcome messages (typically a few KB).

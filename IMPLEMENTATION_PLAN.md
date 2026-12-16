@@ -1,6 +1,6 @@
 # PAWPOCALYPSE — Implementation Plan & Status
 
-This plan was executed milestone by milestone. All six milestones are implemented and verified in this repository. Last verified: typecheck, build, 41 Vitest tests and the two-browser e2e smoke test against both the dev server and the single-service production build.
+This plan was executed milestone by milestone. All six V1 milestones are implemented and verified in this repository, followed by the V2 upgrade (see "V2 upgrade — complete" below and `V2_PLAN.md`). Last verified: typecheck, build, 67 Vitest tests, the two-browser e2e smoke test, and V2 browser checks covering all 5 environments, all 16 weapons, unlock/fuse/cycle controls, hazards and grapple. The V1 sections below are kept as a historical record; current rules/stats/architecture live in `GAME_DESIGN.md` and `README.md`.
 
 ## Milestone 1 — Project foundation ✅
 
@@ -60,13 +60,22 @@ This plan was executed milestone by milestone. All six milestones are implemente
 - `Dockerfile`, `render.yaml`, `.env.example`, health check, `.env` loading, static path auto-detection.
 - `DEPLOYMENT.md`: Render blueprint steps, Railway/Fly/Docker/VPS reverse-proxy notes, Netlify/Vercel/Cloudflare Pages frontend instructions, HTTPS/WSS, CORS/origin configuration, friend invite flow, troubleshooting, operational limits and cost notes.
 
+## V2 upgrade — complete ✅
+
+Detailed audit/decisions: `V2_PLAN.md`. Summary of what shipped:
+
+- **Shared engine V2:** materials (soft dirt, dense earth, rock, ice, wood, metal) with resistance/flammability and penetration/roughness carving; collapsible structures (`collapseUnsupported`/`CollapseRun`); 5 environments with distinct geology, caves, bridges, floats, cone/arch, quantized kitchen terraces, props and validated spawns; props + chain reactions; persistent mines/clouds/fire and fire terrain melt; 16 data-driven weapons with unlock rounds and Tuna Tin fuse config; directional jump/air control/coyote/buffer/ice slide/grapple raycast+pull; `resolveWorldBlast`; self-contained `ShotOutcome` with collapses, prop/hazard/ragdoll/vortex events.
+- **Server V2:** authoritative progression round (`roundAdvance`), unlock/fuse validation, Yarn Grapple pull in tick (keeps turn, blocks actions), synced props/hazards/grapple/fuse, mine world-blast playback with same-turn resume, fire melt `terrainUpdate`, collapse/carve reconnect history, updated schema/protocol and integration tests (round unlocks, fuse clamp, grapple, reconnect sync).
+- **Client V2:** 24×24 cat art with outlines/whiskers/expressions and ragdolls; five environment backgrounds/weather/water-lava; material-aware terrain canvas with region repaint; props/hazards/vortex/grapple rope/playback rendering; 16-weapon 2-row arsenal with lock badges, round/next-unlock HUD, unlock banner, selected weapon detail/category, fuse chip + `R`, `[`/`]` cycling, hazard summary, environment name; lobby environment picker + live generated map preview; updated SFX and controls/settings.
+- **Verification:** typecheck, 67 Vitest tests, production build, two-browser E2E smoke test, and Playwright browser checks with zero console/page errors for all 5 environments (lobby previews + in-game), lock/unlock progression, fuse cycling, weapon cycling, all 16 weapons firing/playback, mine/cloud/fire hazard summaries, and Yarn Grapple.
+
 ## How to run / verify
 
 ```bash
 npm install
 npm run dev                 # http://localhost:5173 + server 2567
 npm run typecheck
-npm test                    # 41 tests
+npm test                    # 67 tests
 npm run build               # dist bundles
 npm start                   # http://localhost:2567 single-service production build
 npm run test:e2e            # against http://localhost:5173 (or GAME_URL=...)
@@ -78,11 +87,10 @@ npm run test:e2e            # against http://localhost:5173 (or GAME_URL=...)
 - Single in-memory instance only; no Redis driver/presence or multi-instance sticky-session setup.
 - No touch/mobile controls; the layout scales but input is keyboard + mouse.
 - No public matchmaking/room browser; private rooms only (4-char codes are privacy by obscurity, not passwords).
-- Five weapons and three themes; adding more is data-driven but requires simulation + client icon + tests (documented in `AGENTS.md`).
 - No bots/single-player practice or hot-seat mode; online multiplayer is required to play.
-- Client shot preview ignores cats and some RNG spread (it is a planning aid; authoritative result comes from the server).
+- Client shot preview follows terrain and the selected weapon/fuse, but ignores cats, props, hazards and some RNG spread (it is a planning aid; authoritative result comes from the server).
 - Disconnected players' turns wait for the normal 45 s timer before auto-skip; a disconnected active player can stall for up to 45 s per turn until they reconnect or their seat expires (90 s).
 - Leavers are removed from the state, so the post-game scoreboard only shows players still in the room.
 - Spectator mode, in-game chat/emotes, save/replay and custom user audio/art are not implemented.
-- Bundle size warning: Phaser 4 makes the single JS bundle ~1.8 MB (~500 KB gzip); acceptable for a game but could be code-split.
+- Bundle size warning: Phaser 4 makes the single JS bundle ~1.9 MB (~520 KB gzip); acceptable for a game but could be code-split.
 - Reconnection relies on `sessionStorage`; opening a room link in a new tab without the token joins as a new player while the match is running (rejected) or in the lobby (new seat).
